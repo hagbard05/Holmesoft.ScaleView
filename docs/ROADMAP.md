@@ -1,20 +1,20 @@
 # Holmesoft ScaleView Roadmap
 
-This roadmap records the planned delivery sequence. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md). Feature implementation is not part of this repository-structure baseline.
+This roadmap records the delivery sequence. Phases 1 and 2 are implemented; later phases remain planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Phase 1: Native C ABI & P/Invoke Bridge
 
-- [ ] Define versioned, fixed-width C ABI structures, status codes, ownership rules, and cancellation contract.
-- [ ] Configure the C++20 native DLL for x64 and ARM64.
-- [ ] Add Core `[LibraryImport]` declarations and safe managed wrappers.
-- [ ] Verify ABI loading and architecture-correct MSIX staging.
+- [x] Define versioned, fixed-width C ABI structures, status codes, ownership rules, and cancellation contract.
+- [x] Configure the C++20 native DLL for x64 and ARM64.
+- [x] Add Core `[LibraryImport]` declarations and safe managed wrappers.
+- [x] Verify ABI loading and architecture-correct MSIX staging.
 
 ## Phase 2: Dual-Mode Scanner & Cloud Size Awareness
 
-- [ ] Implement NTFS MFT scanning through `DeviceIoControl` where supported.
-- [ ] Implement bounded multi-threaded `FindFirstFileExW` fallback.
-- [ ] Report logical size, physical size on disk, cloud-placeholder state, and unknown values distinctly.
-- [ ] Add cancellation, progress, partial/error reporting, and reparse-point safeguards.
+- [x] Implement NTFS MFT scanning through `DeviceIoControl` where supported.
+- [x] Implement bounded multi-threaded `FindFirstFileExW` fallback.
+- [x] Report logical size, physical size on disk, cloud-placeholder state, and physical-size uncertainty distinctly.
+- [x] Add cancellation, progress, partial/error reporting, and reparse-point safeguards.
 
 ## Phase 3: WinUI 3 Proportional Grid & Virtualized Layout
 

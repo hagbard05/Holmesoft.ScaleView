@@ -1,14 +1,14 @@
 # Holmesoft ScaleView — Software Architecture Document
 
 **Version:** 1.0  
-**Status:** Architecture baseline; feature implementation is intentionally out of scope  
+**Status:** Architecture baseline with Phase 1 and Phase 2 implementation complete
 **Product:** Native Windows 11 visual file explorer
 
 ## 1. Purpose and scope
 
 Holmesoft ScaleView presents a filesystem location as a proportional, virtualized grid. Folder and file icons vary in on-screen size according to the total disk footprint represented by each item. Users can navigate the filesystem, inspect storage usage, and invoke familiar Windows shell actions without leaving the application.
 
-This document establishes the v1.0 component boundaries, data flow, platform choices, sizing rules, storage model, and Free/Pro feature split. It is a design baseline, not a claim that the listed features have already been implemented. The application targets Windows 11 and is packaged as an MSIX.
+This document establishes the v1.0 component boundaries, data flow, platform choices, sizing rules, storage model, and Free/Pro feature split. It is the design baseline for the implemented Phase 1 ABI and Phase 2 scanner, with later-phase capabilities remaining planned. The application targets Windows 11 and is packaged as an MSIX.
 
 ## 2. Architectural principles
 
@@ -48,12 +48,13 @@ The main experience consists of a location/navigation surface, a proportional ic
 
 Core is a nullable-enabled C# class library and the managed boundary for domain rules and application services. It owns filesystem-item and scan-result models; scan orchestration; icon-sizing policy; cache and licensing abstractions; and P/Invoke declarations. Native entry points are declared with source-generated `[LibraryImport]` methods, not `[DllImport]`.
 
-Core owns the logarithmic, clamped icon scaling rule. For an item footprint `b`, a positive reference footprint `r`, and the largest footprint `B` in the current layout snapshot, compute:
+Core owns the logarithmic, clamped icon scaling rule. For physical item footprint `b` and the minimum and maximum footprints `m` and `M` in the current directory snapshot, normalize the logarithm across the observed range:
 
-`scale = clamp(ln(1 + b/r) / ln(1 + B/r), 0, 1)`  
+`scale = clamp((ln(1 + b) - ln(1 + m)) / (ln(1 + M) - ln(1 + m)), 0, 1)` when `M > m`
+
 `iconSizePx = 48 + scale * (256 - 48)`
 
-Use a defined zero-size/empty-snapshot policy (minimum 48 px), guard invalid numeric input, and keep the result within **[48 px, 256 px]**. The reference footprint and curve parameters are policy inputs so Pro may offer custom curves; the default remains monotonic and logarithmic. Folder footprint is the recursively aggregated size of descendants, subject to the scan's completeness and reparse-point rules.
+An empty snapshot and a directory containing only zero-byte items use the 48 px minimum. When all items have the same positive footprint (`M == m > 0`), they use 256 px because each item is the maximum in that snapshot. Guard invalid numeric input and keep the result within **[48 px, 256 px]**. The observed minimum and maximum provide the logarithmic normalization range; Pro may later offer custom curves. Folder footprint is the recursively aggregated size of descendants, subject to the scan's completeness and reparse-point rules.
 
 The Pro persistence service uses `Microsoft.Data.Sqlite` with write-ahead logging. Cache writes are transactional and keyed by stable volume and filesystem identities where available; cached records include scan time and validity/change-journal state so stale data is not presented as current. The licensing service uses `Windows.Services.Store` to query and purchase the one-time Pro add-on. Licensing is represented behind an interface so unavailable Store state is distinguishable from a confirmed Free license.
 
@@ -63,12 +64,15 @@ This Windows-only C++20 dynamic library contains performance-sensitive scanning 
 
 Native responsibilities:
 
-1. **Fast NTFS scan:** use `DeviceIoControl` and the NTFS Master File Table (MFT) when the volume supports the required access and scan mode. Check access, filesystem type, and returned record validity; do not require elevation as a universal precondition.
-2. **Portable fallback:** use multi-threaded `FindFirstFileExW` traversal when MFT access is unavailable or unsupported. Bound concurrency and avoid following directory reparse points by default to prevent loops and duplicate traversal.
-3. **Size awareness:** report `LogicalSize` separately from `PhysicalSizeOnDisk`, and report cloud-placeholder/reparse attributes so Core can distinguish hydrated, sparse, compressed, or online-only content. Physical size is the allocated size when the filesystem provides it; unknown/unavailable is not zero.
-4. **Incremental change tracking:** read and manage the NTFS USN Change Journal for Pro drive-cache refresh. Persist the journal ID and next USN; detect journal deletion, wrap, gaps, or unsupported volumes and request a full rescan rather than claiming an incremental result is complete.
-5. **Thumbnails:** obtain shell thumbnails through `IShellItemImageFactory`, with bounded dimensions and explicit HRESULT/status handling.
-6. **Shell actions:** invoke native `IContextMenu` for the selected shell item(s), preserving the Windows shell's verbs and ownership rules. Invocation must occur on an appropriate UI thread/window context and must not expose raw COM interfaces to managed code.
+1. **Fast NTFS scan:** use `GetVolumeInformationW`, `FSCTL_GET_NTFS_VOLUME_DATA`, and `FSCTL_ENUM_USN_DATA` on a local NTFS drive when the required access is available. Resolve file and parent reference numbers into a flat table, query file metadata by ID, link parent-child relationships, and aggregate requested-subtree totals bottom-up. Access denied, unsupported filesystems, and unavailable MFT operations fall back to the directory walker rather than failing the scan.
+2. **Portable fallback:** use `FindFirstFileExW` with `FindExInfoBasic` and `FIND_FIRST_EX_LARGE_FETCH`, with a compatibility retry and extended-length paths. A bounded `std::jthread` pool computes immediate-child subtree totals in parallel and invokes callbacks as children finish. Non-recursive scans emit direct entries without descending into child folders.
+3. **Size awareness:** report `LogicalSize` separately from `PhysicalSizeOnDisk`, and report cloud-placeholder/reparse attributes so Core can distinguish hydrated, sparse, compressed, or online-only content. Physical size uses allocated size from `GetCompressedFileSizeW` in the walker and handle allocation information in the MFT engine. Recall-on-open/data-access placeholders report their logical size and known zero local physical size. `SV_FLAG_PHYSICAL_SIZE_UNKNOWN` distinguishes unaggregated or unavailable physical size from known zero; Core exposes this as `FileSystemNode.IsPhysicalSizeKnown`.
+4. **Cancellation and links:** `SV_SESSION_T` owns a sticky atomic cancellation flag. The scanner checks it during MFT enumeration, directory traversal, worker processing, and callback delivery. Directory reparse points and cloud-placeholder directories are not traversed; cancellation returns `SV_E_CANCELLED`.
+5. **Incremental change tracking:** read and manage the NTFS USN Change Journal for Pro drive-cache refresh. Persist the journal ID and next USN; detect journal deletion, wrap, gaps, or unsupported volumes and request a full rescan rather than claiming an incremental result is complete.
+6. **Thumbnails:** obtain shell thumbnails through `IShellItemImageFactory`, with bounded dimensions and explicit HRESULT/status handling.
+7. **Shell actions:** invoke native `IContextMenu` for the selected shell item(s), preserving the Windows shell's verbs and ownership rules. Invocation must occur on an appropriate UI thread/window context and must not expose raw COM interfaces to managed code.
+
+The ABI is declared in `ScaleViewNative.h` and exported by `ScaleView.Core.Native.dll`. It reports engine version 1.0.0, uses `SV_RESULT` status values, and owns sessions through create/destroy calls. Scan results are delivered through a caller-provided `SV_SCAN_CALLBACK` using the sequential `SV_SCAN_ENTRY` layout; entry strings and structures remain valid only during the callback, and scan cancellation is session-scoped. The callback reports the requested directory's immediate entries; recursive mode aggregates each immediate directory's descendants into its logical and physical sizes and direct child count. The Core `DirectoryScannerService` runs this synchronous native operation off the caller's thread and streams callbacks through a bounded channel as `IAsyncEnumerable<FileSystemNode>`; cancellation tokens call `sv_cancel_scan`. Thumbnail extraction returns an opaque bitmap handle paired with `sv_free_bitmap`. Thumbnail and context-menu operations remain `SV_E_NOT_SUPPORTED` contract stubs. All ABI calls return explicit statuses except bitmap release, which is a void cleanup call.
 
 Use WIL `wil::unique_handle` for owned handles and `Microsoft::WRL::ComPtr` for COM interfaces. ABI buffers have explicit ownership and lifetime rules; caller-owned output buffers are never retained after return.
 
@@ -128,4 +132,4 @@ Scanning and thumbnail work must be asynchronous, cancellable, and bounded. Larg
 - Use a native C ABI instead of C++/CLI to retain a clear, stable interop boundary and support source-generated P/Invoke.
 - Keep MFT and USN optimizations optional; directory enumeration/live scanning remains the compatibility path.
 - Cache, custom curves, media/duplicate insights, and persistent drive monitoring are Pro-only; core navigation and proportional visualization remain Free.
-- v1.0 does not prescribe a concrete grid control, detailed SQLite DDL, exact exported symbol names, thumbnail codec policy, or duplicate-detection algorithm. Those are implementation decisions that must preserve the contracts above.
+- v1.0 does not prescribe a concrete grid control, detailed SQLite DDL, thumbnail codec policy, or duplicate-detection algorithm. Those are implementation decisions that must preserve the contracts above.

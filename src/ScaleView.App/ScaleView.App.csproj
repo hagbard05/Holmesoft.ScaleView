@@ -40,8 +40,8 @@
     <ProjectReference Include="..\ScaleView.Core.Native\ScaleView.Core.Native.vcxproj" Condition="'$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
       <Project>{fba96123-d784-412b-9141-a568d40ba295}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
-      <SetPlatform Condition="'$(Platform)' == 'x64'">x64</SetPlatform>
-      <SetPlatform Condition="'$(Platform)' == 'ARM64'">ARM64</SetPlatform>
+      <SetPlatform Condition="'$(Platform)' == 'x64'">Platform=x64</SetPlatform>
+      <SetPlatform Condition="'$(Platform)' == 'ARM64'">Platform=ARM64</SetPlatform>
     </ProjectReference>
     <Content Include="..\ScaleView.Core.Native\$(Platform)\$(Configuration)\ScaleView.Core.Native.dll" Condition="'$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
       <Link>ScaleView.Core.Native.dll</Link>

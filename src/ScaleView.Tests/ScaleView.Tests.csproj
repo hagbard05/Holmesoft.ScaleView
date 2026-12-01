@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
@@ -20,6 +21,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ScaleView.Core\ScaleView.Core.csproj" />
+    <ProjectReference Include="..\ScaleView.Core.Native\ScaleView.Core.Native.vcxproj" Condition="'$(MSBuildRuntimeType)' == 'Full'">
+      <Project>{fba96123-d784-412b-9141-a568d40ba295}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <SetPlatform>Platform=x64</SetPlatform>
+    </ProjectReference>
+    <Content Include="..\ScaleView.Core.Native\x64\$(Configuration)\ScaleView.Core.Native.dll">
+      <Link>ScaleView.Core.Native.dll</Link>
+      <TargetPath>ScaleView.Core.Native.dll</TargetPath>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>
