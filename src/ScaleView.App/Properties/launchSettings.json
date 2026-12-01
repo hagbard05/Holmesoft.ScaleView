@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "ScaleView.App (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "ScaleView.App (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

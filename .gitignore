@@ -1,0 +1,65 @@
+# Visual Studio and Visual Studio Code
+.vs/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+[Ax][Rr][Mm]64/
+x64/
+Win32/
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.idb
+*.lib
+*.exp
+*.iobj
+*.ipdb
+*.tlog/
+
+# Packaging and generated app assets
+AppPackages/
+BundleArtifacts/
+Package.StoreAssociation.xml
+*.appx
+*.appxbundle
+*.msix
+*.msixbundle
+*.msixupload
+*.appxupload
+
+# NuGet and package restore
+packages/
+*.nupkg
+*.snupkg
+
+# Test results
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# User-specific Visual Studio files
+*.csproj.user
+*.vcxproj.user
+
+# Local Windows SDK and generated files
+*.GeneratedMSBuildEditorConfig.editorconfig
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp

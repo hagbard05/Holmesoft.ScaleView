@@ -1,0 +1,16 @@
+<Solution>
+  <Configurations>
+    <Platform Name="ARM64" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="src/ScaleView.App/ScaleView.App.csproj">
+    <Platform Solution="*|ARM64" Project="ARM64" />
+    <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="*|x86" Project="x86" />
+    <Deploy />
+  </Project>
+  <Project Path="src/ScaleView.Core.Native/ScaleView.Core.Native.vcxproj" Id="fba96123-d784-412b-9141-a568d40ba295" />
+  <Project Path="src/ScaleView.Core/ScaleView.Core.csproj" />
+  <Project Path="src/ScaleView.Tests/ScaleView.Tests.csproj" />
+</Solution>

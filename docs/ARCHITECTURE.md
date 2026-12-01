@@ -1,0 +1,131 @@
+# Holmesoft ScaleView — Software Architecture Document
+
+**Version:** 1.0  
+**Status:** Architecture baseline; feature implementation is intentionally out of scope  
+**Product:** Native Windows 11 visual file explorer
+
+## 1. Purpose and scope
+
+Holmesoft ScaleView presents a filesystem location as a proportional, virtualized grid. Folder and file icons vary in on-screen size according to the total disk footprint represented by each item. Users can navigate the filesystem, inspect storage usage, and invoke familiar Windows shell actions without leaving the application.
+
+This document establishes the v1.0 component boundaries, data flow, platform choices, sizing rules, storage model, and Free/Pro feature split. It is a design baseline, not a claim that the listed features have already been implemented. The application targets Windows 11 and is packaged as an MSIX.
+
+## 2. Architectural principles
+
+- Keep filesystem, persistence, licensing, and sizing logic outside the presentation layer.
+- Keep high-volume filesystem enumeration and shell integration in native code; expose only a stable, flat C ABI to managed code.
+- Keep the UI responsive through asynchronous operations, cancellation, incremental results, and virtualization.
+- Distinguish logical file length from allocated physical size, especially for sparse, compressed, and cloud-placeholder files.
+- Treat scan access and cache availability as variable: a live scan must work without the Pro cache or elevated privileges.
+- Fail explicitly at interop and persistence boundaries; report per-item access failures without silently presenting partial data as complete.
+
+## 3. Technology and component map
+
+```mermaid
+flowchart LR
+	App[ScaleView.App\nC# / .NET / WinUI 3]
+	Core[ScaleView.Core\nC# class library]
+	Native[ScaleView.Core.Native\nC++20 DLL]
+	Fs[(Windows filesystem\nNTFS / other volumes)]
+	Shell[Windows Shell]
+	Cache[(SQLite WAL cache\nPro feature)]
+	Store[Microsoft Store\nWindows.Services.Store]
+	App -->|MVVM bindings and commands| Core
+	Core -->|LibraryImport / flat C ABI| Native
+	Native --> Fs
+	Native --> Shell
+	Core --> Cache
+	Core --> Store
+```
+
+### 3.1 `ScaleView.App`
+
+The app is the WinUI 3 presentation and composition root, built with C# and .NET using Windows App SDK 2.7 or later. CommunityToolkit.Mvvm supplies observable state and command primitives. Views bind to ViewModels; ViewModels coordinate use cases through Core service interfaces. Code-behind is limited to unavoidable view lifecycle or platform glue and contains no business logic.
+
+The main experience consists of a location/navigation surface, a proportional icon grid, scan/progress and access-status indicators, and item actions. The grid must use a virtualized layout and incremental data delivery so large directories do not require one realized visual per entry. App UI types use `Microsoft.UI.Xaml` namespaces.
+
+### 3.2 `ScaleView.Core`
+
+Core is a nullable-enabled C# class library and the managed boundary for domain rules and application services. It owns filesystem-item and scan-result models; scan orchestration; icon-sizing policy; cache and licensing abstractions; and P/Invoke declarations. Native entry points are declared with source-generated `[LibraryImport]` methods, not `[DllImport]`.
+
+Core owns the logarithmic, clamped icon scaling rule. For an item footprint `b`, a positive reference footprint `r`, and the largest footprint `B` in the current layout snapshot, compute:
+
+`scale = clamp(ln(1 + b/r) / ln(1 + B/r), 0, 1)`  
+`iconSizePx = 48 + scale * (256 - 48)`
+
+Use a defined zero-size/empty-snapshot policy (minimum 48 px), guard invalid numeric input, and keep the result within **[48 px, 256 px]**. The reference footprint and curve parameters are policy inputs so Pro may offer custom curves; the default remains monotonic and logarithmic. Folder footprint is the recursively aggregated size of descendants, subject to the scan's completeness and reparse-point rules.
+
+The Pro persistence service uses `Microsoft.Data.Sqlite` with write-ahead logging. Cache writes are transactional and keyed by stable volume and filesystem identities where available; cached records include scan time and validity/change-journal state so stale data is not presented as current. The licensing service uses `Windows.Services.Store` to query and purchase the one-time Pro add-on. Licensing is represented behind an interface so unavailable Store state is distinguishable from a confirmed Free license.
+
+### 3.3 `ScaleView.Core.Native`
+
+This Windows-only C++20 dynamic library contains performance-sensitive scanning and Windows Shell integration. It exposes a **flat `extern "C"` `__stdcall` ABI** consisting of versioned, fixed-width structures, explicit buffer lengths, opaque handles where needed, and documented status codes. C++ classes, STL containers, exceptions, and ownership-bearing C++ types never cross the ABI. Every exported operation catches native exceptions and converts failures to stable status values; cancellation and errors are explicit.
+
+Native responsibilities:
+
+1. **Fast NTFS scan:** use `DeviceIoControl` and the NTFS Master File Table (MFT) when the volume supports the required access and scan mode. Check access, filesystem type, and returned record validity; do not require elevation as a universal precondition.
+2. **Portable fallback:** use multi-threaded `FindFirstFileExW` traversal when MFT access is unavailable or unsupported. Bound concurrency and avoid following directory reparse points by default to prevent loops and duplicate traversal.
+3. **Size awareness:** report `LogicalSize` separately from `PhysicalSizeOnDisk`, and report cloud-placeholder/reparse attributes so Core can distinguish hydrated, sparse, compressed, or online-only content. Physical size is the allocated size when the filesystem provides it; unknown/unavailable is not zero.
+4. **Incremental change tracking:** read and manage the NTFS USN Change Journal for Pro drive-cache refresh. Persist the journal ID and next USN; detect journal deletion, wrap, gaps, or unsupported volumes and request a full rescan rather than claiming an incremental result is complete.
+5. **Thumbnails:** obtain shell thumbnails through `IShellItemImageFactory`, with bounded dimensions and explicit HRESULT/status handling.
+6. **Shell actions:** invoke native `IContextMenu` for the selected shell item(s), preserving the Windows shell's verbs and ownership rules. Invocation must occur on an appropriate UI thread/window context and must not expose raw COM interfaces to managed code.
+
+Use WIL `wil::unique_handle` for owned handles and `Microsoft::WRL::ComPtr` for COM interfaces. ABI buffers have explicit ownership and lifetime rules; caller-owned output buffers are never retained after return.
+
+## 4. Core data flow
+
+1. The user selects a folder or volume. The ViewModel requests a scan through a Core service and provides cancellation/progress context.
+2. Core chooses a valid Pro cache result only when licensed and current; otherwise it starts a live scan. The native layer selects MFT scanning where available and falls back to directory enumeration.
+3. Native results flow to Core in bounded batches. Each item carries its path/name, item kind, logical and physical size (with validity), attributes, and scan status. Core aggregates descendant footprints and computes presentation sizes.
+4. The ViewModel publishes incremental results. The virtualized grid realizes only visible items; sorting, navigation, and selection remain independent of native allocation lifetimes.
+5. When Pro cache is active, Core commits scan data and USN state atomically. Journal gaps invalidate incremental state and trigger a full refresh. Licensing checks gate Pro-only behavior, but never block Free navigation and live scans.
+6. Thumbnail requests and shell-menu invocations are explicit native operations for selected items, not implicit side effects of enumeration.
+
+## 5. Size and filesystem semantics
+
+The primary proportional footprint is **physical allocated size on disk**, because the view communicates storage consumption. Logical length remains available for file details and for files whose allocation cannot be determined. Cloud placeholders must not be reported as locally allocated logical content: their state and reported local allocation are surfaced separately. If a volume or entry does not provide a trustworthy physical value, mark it unknown and apply a documented display policy rather than silently treating it as zero.
+
+Folder totals aggregate eligible descendants. By default, do not traverse reparse-point targets; represent inaccessible, skipped, and incomplete subtrees in scan status. Hard links may make per-path totals differ from unique volume usage; v1.0 reports path-based totals and does not promise deduplicated physical allocation. Changes during a scan may produce a non-atomic snapshot; expose scan timestamps/status and reconcile through USN or a later full scan.
+
+## 6. Free and Pro product boundary
+
+| Capability | Free | Pro (one-time in-app purchase) |
+|---|---:|---:|
+| Full filesystem navigation | Yes | Yes |
+| Native Windows shell context menu | Yes | Yes |
+| Live directory scan (MFT where available, fallback otherwise) | Yes | Yes |
+| Proportional icon view with default scaling | Yes | Yes |
+| Persistent SQLite cache and USN Journal drive updates | No | Yes |
+| Media composition badges | No | Yes |
+| Duplicate insights | No | Yes |
+| Custom scaling curves | No | Yes |
+
+Free mode must remain useful offline and without Store sign-in. A failed/unavailable license query is not equivalent to a successful Pro entitlement; it must not prevent Free functionality. Pro entitlements are verified using Store APIs and cached only under platform-appropriate rules.
+
+## 7. Persistence outline
+
+The Pro SQLite database is local application data and uses WAL mode. A normalized initial schema should cover volume identity and capabilities; filesystem entries and their logical/physical sizes and attributes; scan/checkpoint metadata; and per-volume USN journal ID/next-USN state. Schema migrations are versioned. A scan batch and its checkpoint are committed consistently; on cancellation or failure, incomplete state is distinguishable and is not promoted to a complete snapshot. The cache is a performance aid, not the sole source of truth.
+
+## 8. Interop, reliability, and security
+
+- Validate all ABI pointers, lengths, enum values, and output capacities; use UTF-16 paths and fixed-width ABI fields. Avoid passing managed strings as retained native pointers.
+- Use safe handles/explicit release functions for opaque native handles. Cancellation, access denied, unsupported operation, partial scan, and I/O failure are distinct outcomes.
+- Do not request elevated privileges automatically. Explain when MFT or journal access needs permissions and use the fallback/live scan where possible.
+- Avoid following reparse points by default, protect against path cycles, and limit threads, buffers, thumbnail sizes, and outstanding work.
+- Keep the cache in the user's app data, do not store file contents, and avoid sending filesystem metadata to external services. Store licensing is the only described network-dependent product capability.
+- Do not invoke shell verbs for untrusted or stale selections; resolve and validate the item immediately before invocation and surface shell failures.
+
+## 9. Performance and accessibility goals
+
+Scanning and thumbnail work must be asynchronous, cancellable, and bounded. Large result sets are streamed and virtualized; the UI thread performs no recursive scan, database batch, or blocking native call. Cache refresh should update affected records from USN events and periodically recover from gaps. Icon sizes remain legible across DPI changes by treating the scale output as effective pixels and applying the current display scale in the presentation layer. The UI provides keyboard navigation, accessible item names/size descriptions, visible scan progress, and non-color-only status indicators.
+
+## 10. Build and deployment boundary
+
+`ScaleView.Core.Native` builds as `ScaleView.Core.Native.dll` for x64 and ARM64 with ISO C++20. The matching architecture DLL is staged into the WinUI app's `AppX` package layout on each app build, so the packaged app can load its native dependency. The app references Core; tests reference Core and do not require Windows Shell operations for ordinary unit tests. Architecture-specific builds must not package a mismatched native binary.
+
+## 11. Architectural decisions and deferred implementation
+
+- Use a native C ABI instead of C++/CLI to retain a clear, stable interop boundary and support source-generated P/Invoke.
+- Keep MFT and USN optimizations optional; directory enumeration/live scanning remains the compatibility path.
+- Cache, custom curves, media/duplicate insights, and persistent drive monitoring are Pro-only; core navigation and proportional visualization remain Free.
+- v1.0 does not prescribe a concrete grid control, detailed SQLite DDL, exact exported symbol names, thumbnail codec policy, or duplicate-detection algorithm. Those are implementation decisions that must preserve the contracts above.
