@@ -26,6 +26,12 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		_scaleTimer.Interval = TimeSpan.FromMilliseconds(150);
 		_scaleTimer.IsRepeating = false;
 		_scaleTimer.Tick += (_, _) => RecalculateIconSizes();
+		CurrentPath = string.Empty;
+		SortBySize = true;
+		UsePhysicalSizeOnDisk = true;
+		TotalDirectorySizeFormatted = "0 B";
+		ItemCountLabel = "0 items";
+		ErrorMessage = string.Empty;
 	}
 
 	public ObservableCollection<ExplorerItemViewModel> Items { get; } = [];
@@ -34,31 +40,31 @@ public sealed partial class ExplorerViewModel : ObservableObject
 	public string SizeModeLabel => UsePhysicalSizeOnDisk ? "Physical size" : "Logical size";
 
 	[ObservableProperty]
-	private string _currentPath = string.Empty;
+	public partial string CurrentPath { get; set; }
 
 	[ObservableProperty]
-	private bool _sortBySize = true;
+	public partial bool SortBySize { get; set; }
 
 	[ObservableProperty]
-	private bool _usePhysicalSizeOnDisk = true;
+	public partial bool UsePhysicalSizeOnDisk { get; set; }
 
 	[ObservableProperty]
-	private bool _isScanning;
+	public partial bool IsScanning { get; set; }
 
 	[ObservableProperty]
-	private string _totalDirectorySizeFormatted = "0 B";
+	public partial string TotalDirectorySizeFormatted { get; set; }
 
 	[ObservableProperty]
-	private string _itemCountLabel = "0 items";
+	public partial string ItemCountLabel { get; set; }
 
 	[ObservableProperty]
-	private string _errorMessage = string.Empty;
+	public partial string ErrorMessage { get; set; }
 
 	[ObservableProperty]
-	private bool _canGoBack;
+	public partial bool CanGoBack { get; set; }
 
 	[ObservableProperty]
-	private bool _canGoForward;
+	public partial bool CanGoForward { get; set; }
 
 	partial void OnSortBySizeChanged(bool value)
 	{

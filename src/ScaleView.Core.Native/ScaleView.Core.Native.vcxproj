@@ -220,6 +220,7 @@
     <ClInclude Include="NativeScannerInternal.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="ScaleViewNative.h" />
+    <ClInclude Include="ShellInterop.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
@@ -233,6 +234,7 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="ScaleViewNative.cpp" />
+    <ClCompile Include="ShellInterop.cpp" />
     <ClCompile Include="Win32FallbackScanner.cpp" />
   </ItemGroup>
   <ItemGroup>

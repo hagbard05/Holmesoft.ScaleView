@@ -1,6 +1,6 @@
 # Holmesoft ScaleView Roadmap
 
-This roadmap records the delivery sequence. Phases 1 and 2 and the core Phase 3 UI are implemented; large-directory runtime validation remains pending. Later phases remain planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
+This roadmap records the delivery sequence. Phases 1–3 are implemented; large-directory runtime validation remains pending. Phase 4 shell interop is implemented and build verification is underway. Phase 5 remains planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Phase 1: Native C ABI & P/Invoke Bridge
 
@@ -25,9 +25,9 @@ This roadmap records the delivery sequence. Phases 1 and 2 and the core Phase 3 
 
 ## Phase 4: Native Shell Thumbnails & Context Menu
 
-- [ ] Add bounded thumbnail extraction using `IShellItemImageFactory`.
-- [ ] Invoke Windows shell verbs through native `IContextMenu` with correct UI-thread and COM ownership.
-- [ ] Handle stale selections and native HRESULT/status failures explicitly.
+- [x] Add bounded thumbnail extraction using `IShellItemImageFactory`, with thumbnail-to-icon fallback and a managed LRU cache.
+- [x] Invoke Windows shell verbs through native `IContextMenu` with RAII COM initialization and menu ownership.
+- [x] Handle stale selections and native HRESULT/status failures explicitly.
 
 ## Phase 5: SQLite + USN Journal Cache & Store IAP
 

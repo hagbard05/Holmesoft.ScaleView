@@ -41,6 +41,22 @@ internal static partial class NativeBridge
 {
 	private const string LibraryName = "ScaleView.Core.Native.dll";
 
+	[LibraryImport("gdi32.dll", EntryPoint = "GetObjectW", SetLastError = true)]
+	private static partial int GetBitmapObject(IntPtr handle, int size, out NativeBitmap bitmap);
+
+	[LibraryImport("user32.dll", EntryPoint = "GetDC", SetLastError = true)]
+	private static partial IntPtr GetDeviceContext(IntPtr window);
+
+	[LibraryImport("user32.dll", EntryPoint = "ReleaseDC", SetLastError = true)]
+	private static partial int ReleaseDeviceContext(IntPtr window, IntPtr deviceContext);
+
+	[LibraryImport("gdi32.dll", EntryPoint = "GetDIBits", SetLastError = true)]
+	private static partial int GetBitmapBits(IntPtr deviceContext, IntPtr bitmap, uint startScan, uint scanLines, IntPtr bits, ref NativeBitmapInfo info, uint usage);
+
+	[LibraryImport("user32.dll", EntryPoint = "ClientToScreen", SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static partial bool ConvertClientToScreen(IntPtr window, ref NativePoint point);
+
 	[LibraryImport(LibraryName, EntryPoint = "sv_create_session")]
 	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
 	private static partial NativeResult CreateSessionNative(out IntPtr session);
@@ -92,6 +108,109 @@ internal static partial class NativeBridge
 		}
 
 		return new NativeSessionHandle(session);
+	}
+
+	internal static byte[] ReadBitmapPixels(IntPtr bitmap, out int width, out int height)
+	{
+		if (bitmap == IntPtr.Zero || GetBitmapObject(bitmap, Marshal.SizeOf<NativeBitmap>(), out var nativeBitmap) == 0 || nativeBitmap.Width <= 0 || nativeBitmap.Height == 0)
+		{
+			throw new InvalidOperationException("Could not read the native shell thumbnail dimensions.");
+		}
+
+		width = nativeBitmap.Width;
+		height = Math.Abs(nativeBitmap.Height);
+		var byteCount = checked(width * height * 4);
+		var pixels = new byte[byteCount];
+		var bits = Marshal.AllocHGlobal(byteCount);
+		var deviceContext = GetDeviceContext(IntPtr.Zero);
+		if (deviceContext == IntPtr.Zero)
+		{
+			Marshal.FreeHGlobal(bits);
+			throw new InvalidOperationException("Could not acquire a GDI device context for the shell thumbnail.");
+		}
+
+		try
+		{
+			var info = new NativeBitmapInfo
+			{
+				Header = new NativeBitmapInfoHeader
+				{
+					Size = (uint)Marshal.SizeOf<NativeBitmapInfoHeader>(),
+					Width = width,
+					Height = -height,
+					Planes = 1,
+					BitCount = 32,
+					Compression = 0,
+					SizeImage = (uint)byteCount
+				}
+			};
+			if (GetBitmapBits(deviceContext, bitmap, 0, (uint)height, bits, ref info, 0) != height)
+			{
+				throw new InvalidOperationException("Could not read all pixel rows for the shell thumbnail.");
+			}
+
+			Marshal.Copy(bits, pixels, 0, pixels.Length);
+		}
+		finally
+		{
+			ReleaseDeviceContext(IntPtr.Zero, deviceContext);
+			Marshal.FreeHGlobal(bits);
+		}
+
+		return pixels;
+	}
+
+	internal static (int X, int Y) ClientToScreen(IntPtr window, int x, int y)
+	{
+		var point = new NativePoint { X = x, Y = y };
+		if (!ConvertClientToScreen(window, ref point))
+		{
+			throw new InvalidOperationException("Could not convert client coordinates to screen coordinates.", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
+		}
+
+		return (point.X, point.Y);
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct NativeBitmap
+	{
+		internal int Type;
+		internal int Width;
+		internal int Height;
+		internal int WidthBytes;
+		internal ushort Planes;
+		internal ushort BitsPixel;
+		internal IntPtr Bits;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct NativeBitmapInfoHeader
+	{
+		internal uint Size;
+		internal int Width;
+		internal int Height;
+		internal ushort Planes;
+		internal ushort BitCount;
+		internal uint Compression;
+		internal uint SizeImage;
+		internal int XPelsPerMeter;
+		internal int YPelsPerMeter;
+		internal uint ClrUsed;
+		internal uint ClrImportant;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct NativeBitmapInfo
+	{
+		internal NativeBitmapInfoHeader Header;
+		internal uint Color;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct NativePoint
+	{
+		internal int X;
+		internal int Y;
 	}
 }
 

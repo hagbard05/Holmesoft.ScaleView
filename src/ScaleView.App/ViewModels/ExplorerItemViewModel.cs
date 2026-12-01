@@ -1,3 +1,5 @@
+using Microsoft.UI.Xaml.Media;
+using ScaleView.App.Services;
 using ScaleView.Core.Models;
 using ScaleView.Core.Services;
 
@@ -36,8 +38,33 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 
 	public string FormattedSize => FormatSize(_usePhysicalSizeOnDisk ? PhysicalSizeOnDisk : LogicalSize);
 	public string ChildCountLabel => IsDirectory ? $"{ChildCount:N0} items" : string.Empty;
+	public ImageSource? Thumbnail
+	{
+		get => _thumbnail;
+		private set
+		{
+			if (SetProperty(ref _thumbnail, value))
+			{
+				OnPropertyChanged(nameof(ThumbnailOpacity));
+			}
+		}
+	}
+	public double ThumbnailOpacity => Thumbnail is null ? 0 : 1;
 
+	private ImageSource? _thumbnail;
 	private bool _usePhysicalSizeOnDisk = true;
+
+	public async Task LoadThumbnailAsync(ShellThumbnailService thumbnailService, CancellationToken cancellationToken)
+	{
+		ArgumentNullException.ThrowIfNull(thumbnailService);
+		cancellationToken.ThrowIfCancellationRequested();
+		var thumbnail = await thumbnailService.GetThumbnailAsync(FullPath, cancellationToken);
+		cancellationToken.ThrowIfCancellationRequested();
+		if (thumbnail is not null)
+		{
+			Thumbnail = thumbnail;
+		}
+	}
 
 	internal void UpdateNode(FileSystemNode node)
 	{

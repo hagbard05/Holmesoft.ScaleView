@@ -1,6 +1,7 @@
 ﻿#include "pch.h"
 #include "ScaleViewNative.h"
 #include "NativeScannerInternal.h"
+#include "ShellInterop.h"
 
 #include <memory>
 #include <mutex>
@@ -126,13 +127,7 @@ extern "C" SV_RESULT __stdcall sv_extract_thumbnail(const wchar_t* itemPath, int
 {
 	try
 	{
-		if (itemPath == nullptr || sizePx <= 0 || outHBitmap == nullptr)
-		{
-			return SV_E_INVALID_ARG;
-		}
-
-		*outHBitmap = nullptr;
-		return SV_E_NOT_SUPPORTED;
+		return ExtractShellThumbnail(itemPath, sizePx, outHBitmap);
 	}
 	catch (...)
 	{
@@ -144,7 +139,7 @@ extern "C" void __stdcall sv_free_bitmap(void* hBitmap)
 {
 	try
 	{
-		static_cast<void>(hBitmap);
+		FreeShellBitmap(hBitmap);
 	}
 	catch (...)
 	{
@@ -160,15 +155,7 @@ extern "C" SV_RESULT __stdcall sv_show_context_menu(
 {
 	try
 	{
-		static_cast<void>(screenX);
-		static_cast<void>(screenY);
-
-		if (ownerHwnd == nullptr || itemPath == nullptr)
-		{
-			return SV_E_INVALID_ARG;
-		}
-
-		return SV_E_NOT_SUPPORTED;
+		return ShowShellContextMenu(ownerHwnd, itemPath, screenX, screenY);
 	}
 	catch (...)
 	{

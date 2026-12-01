@@ -15,12 +15,14 @@
     <Page.Resources>
         <controls:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <DataTemplate x:Key="ExplorerItemTemplate" x:DataType="viewModels:ExplorerItemViewModel">
-            <Button Padding="0" Background="Transparent" BorderThickness="0" Click="ItemButton_Click"
+            <Button Padding="0" Background="Transparent" BorderThickness="0" Click="ItemButton_Click" RightTapped="Item_RightTapped"
                     Width="{x:Bind CardWidth}" AutomationProperties.Name="{x:Bind Name}">
                 <StackPanel Width="{x:Bind CardWidth}" Spacing="4">
                     <Grid Width="{x:Bind ScaledSizePx}" Height="{x:Bind ScaledSizePx}" HorizontalAlignment="Center">
                         <FontIcon Glyph="{x:Bind Glyph}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx}"
                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Width="{x:Bind ScaledSizePx}" Height="{x:Bind ScaledSizePx}"
+                               Stretch="Uniform" Opacity="{x:Bind ThumbnailOpacity, Mode=OneWay}" />
                         <Border Width="24" Height="24" CornerRadius="12" Background="{ThemeResource SystemAccentColor}"
                                 HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                 Visibility="{x:Bind IsCloudPlaceholder, Converter={StaticResource BooleanToVisibilityConverter}}">
@@ -72,7 +74,8 @@
         <TextBox x:Name="PathEditor" Grid.Row="0" Visibility="Collapsed" PlaceholderText="Enter a folder path"
                  KeyDown="PathEditor_KeyDown" />
         <ScrollViewer Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollMode="Auto">
-            <ItemsRepeater ItemsSource="{x:Bind ViewModel.Items}" ItemTemplate="{StaticResource ExplorerItemTemplate}">
+            <ItemsRepeater x:Name="ExplorerItemsRepeater" ItemsSource="{x:Bind ViewModel.Items}" ItemTemplate="{StaticResource ExplorerItemTemplate}"
+                           ElementPrepared="ExplorerItemsRepeater_ElementPrepared" ElementClearing="ExplorerItemsRepeater_ElementClearing">
                 <ItemsRepeater.Layout>
                     <controls:ProportionalWrapLayout HorizontalSpacing="12" VerticalSpacing="12" LabelHeight="48" />
                 </ItemsRepeater.Layout>
