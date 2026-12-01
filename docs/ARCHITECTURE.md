@@ -1,7 +1,7 @@
 # Holmesoft ScaleView — Software Architecture Document
 
 **Version:** 1.0  
-**Status:** Architecture baseline with Phase 1 and Phase 2 implementation complete
+**Status:** Architecture baseline with Phases 1–3 implementation complete; large-directory validation pending
 **Product:** Native Windows 11 visual file explorer
 
 ## 1. Purpose and scope
@@ -42,7 +42,7 @@ flowchart LR
 
 The app is the WinUI 3 presentation and composition root, built with C# and .NET using Windows App SDK 2.7 or later. CommunityToolkit.Mvvm supplies observable state and command primitives. Views bind to ViewModels; ViewModels coordinate use cases through Core service interfaces. Code-behind is limited to unavoidable view lifecycle or platform glue and contains no business logic.
 
-The main experience consists of a location/navigation surface, a proportional icon grid, scan/progress and access-status indicators, and item actions. The grid must use a virtualized layout and incremental data delivery so large directories do not require one realized visual per entry. App UI types use `Microsoft.UI.Xaml` namespaces.
+The main experience consists of a location/navigation surface, a proportional icon grid, scan/progress and access-status indicators, and item actions. Phase 3 provides MVVM navigation/history, a compiled-binding `ItemsRepeater` template, and a custom wrapping layout that caches every item's bounds while measuring only elements intersecting the realization viewport. Directory results stream incrementally; sorting and logical/physical-size selection update the view models, and scale recalculation is throttled during active scans. App UI types use `Microsoft.UI.Xaml` namespaces.
 
 ### 3.2 `ScaleView.Core`
 
@@ -81,7 +81,7 @@ Use WIL `wil::unique_handle` for owned handles and `Microsoft::WRL::ComPtr` for 
 1. The user selects a folder or volume. The ViewModel requests a scan through a Core service and provides cancellation/progress context.
 2. Core chooses a valid Pro cache result only when licensed and current; otherwise it starts a live scan. The native layer selects MFT scanning where available and falls back to directory enumeration.
 3. Native results flow to Core in bounded batches. Each item carries its path/name, item kind, logical and physical size (with validity), attributes, and scan status. Core aggregates descendant footprints and computes presentation sizes.
-4. The ViewModel publishes incremental results. The virtualized grid realizes only visible items; sorting, navigation, and selection remain independent of native allocation lifetimes.
+4. The ViewModel publishes incremental results. The virtualized grid realizes only visible items; sorting and navigation remain independent of native allocation lifetimes. The current view provides back/forward/up and breadcrumb navigation, editable path entry, size/name sorting, physical/logical size selection, and refresh/cancel controls.
 5. When Pro cache is active, Core commits scan data and USN state atomically. Journal gaps invalidate incremental state and trigger a full refresh. Licensing checks gate Pro-only behavior, but never block Free navigation and live scans.
 6. Thumbnail requests and shell-menu invocations are explicit native operations for selected items, not implicit side effects of enumeration.
 

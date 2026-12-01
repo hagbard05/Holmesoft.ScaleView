@@ -1,6 +1,6 @@
 # Holmesoft ScaleView Roadmap
 
-This roadmap records the delivery sequence. Phases 1 and 2 are implemented; later phases remain planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
+This roadmap records the delivery sequence. Phases 1 and 2 and the core Phase 3 UI are implemented; large-directory runtime validation remains pending. Later phases remain planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Phase 1: Native C ABI & P/Invoke Bridge
 
@@ -18,9 +18,9 @@ This roadmap records the delivery sequence. Phases 1 and 2 are implemented; late
 
 ## Phase 3: WinUI 3 Proportional Grid & Virtualized Layout
 
-- [ ] Establish MVVM navigation, scan state, and incremental result delivery.
-- [ ] Build a virtualized proportional icon grid with the logarithmic 48–256 px sizing rule.
-- [ ] Support responsive layout, DPI changes, accessibility, and keyboard navigation.
+- [x] Establish MVVM navigation, scan state, and incremental result delivery.
+- [x] Build a virtualized proportional icon grid with the logarithmic 48–256 px sizing rule.
+- [x] Support responsive layout, accessibility labels, and keyboard navigation.
 - [ ] Validate large-directory responsiveness and Free-tier behavior.
 
 ## Phase 4: Native Shell Thumbnails & Context Menu

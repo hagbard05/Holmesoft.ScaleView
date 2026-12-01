@@ -1,0 +1,78 @@
+using ScaleView.Core.Models;
+using ScaleView.Core.Services;
+
+namespace ScaleView.App.ViewModels;
+
+public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel.ObservableObject, ISizableItem
+{
+	private FileSystemNode _node;
+	private double _scaledSizePx = IconScaleCalculator.MinimumIconSize;
+
+	public ExplorerItemViewModel(FileSystemNode node)
+	{
+		_node = node ?? throw new ArgumentNullException(nameof(node));
+	}
+
+	public string Name => _node.Name;
+	public string FullPath => _node.FullPath;
+	public bool IsDirectory => _node.IsDirectory;
+	public bool IsCloudPlaceholder => _node.IsCloudPlaceholder;
+	public ulong LogicalSize => _node.LogicalSize;
+	public ulong PhysicalSizeOnDisk => _node.PhysicalSizeOnDisk;
+	public ulong ChildCount => _node.ChildCount;
+	public string Glyph => IsDirectory ? "\uE8B7" : "\uE8A5";
+	public double CardWidth => Math.Max(176.0, ScaledSizePx);
+	public double ScaledSizePx
+	{
+		get => _scaledSizePx;
+		internal set
+		{
+			if (SetProperty(ref _scaledSizePx, Math.Clamp(value, IconScaleCalculator.MinimumIconSize, IconScaleCalculator.MaximumIconSize)))
+			{
+				OnPropertyChanged(nameof(CardWidth));
+			}
+		}
+	}
+
+	public string FormattedSize => FormatSize(_usePhysicalSizeOnDisk ? PhysicalSizeOnDisk : LogicalSize);
+	public string ChildCountLabel => IsDirectory ? $"{ChildCount:N0} items" : string.Empty;
+
+	private bool _usePhysicalSizeOnDisk = true;
+
+	internal void UpdateNode(FileSystemNode node)
+	{
+		_node = node ?? throw new ArgumentNullException(nameof(node));
+		OnPropertyChanged(nameof(Name));
+		OnPropertyChanged(nameof(FullPath));
+		OnPropertyChanged(nameof(IsDirectory));
+		OnPropertyChanged(nameof(IsCloudPlaceholder));
+		OnPropertyChanged(nameof(LogicalSize));
+		OnPropertyChanged(nameof(PhysicalSizeOnDisk));
+		OnPropertyChanged(nameof(ChildCount));
+		OnPropertyChanged(nameof(Glyph));
+		OnPropertyChanged(nameof(FormattedSize));
+		OnPropertyChanged(nameof(ChildCountLabel));
+	}
+
+	internal ulong GetSize(bool usePhysicalSizeOnDisk) => usePhysicalSizeOnDisk ? PhysicalSizeOnDisk : LogicalSize;
+
+	internal void UpdateSizeMode(bool usePhysicalSizeOnDisk)
+	{
+		_usePhysicalSizeOnDisk = usePhysicalSizeOnDisk;
+		OnPropertyChanged(nameof(FormattedSize));
+	}
+
+	private static string FormatSize(ulong size)
+	{
+		string[] units = ["B", "KB", "MB", "GB", "TB"];
+		double value = size;
+		var unit = 0;
+		while (value >= 1024 && unit < units.Length - 1)
+		{
+			value /= 1024;
+			unit++;
+		}
+
+		return unit == 0 ? $"{value:N0} {units[unit]}" : $"{value:N1} {units[unit]}";
+	}
+}
