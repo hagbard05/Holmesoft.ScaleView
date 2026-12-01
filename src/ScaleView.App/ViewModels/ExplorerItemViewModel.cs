@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml.Media;
 using ScaleView.App.Services;
 using ScaleView.Core.Models;
@@ -19,6 +20,7 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 	public string FullPath => _node.FullPath;
 	public bool IsDirectory => _node.IsDirectory;
 	public bool IsCloudPlaceholder => _node.IsCloudPlaceholder;
+	public bool IsPhysicalSizeKnown => _node.IsPhysicalSizeKnown;
 	public ulong LogicalSize => _node.LogicalSize;
 	public ulong PhysicalSizeOnDisk => _node.PhysicalSizeOnDisk;
 	public ulong ChildCount => _node.ChildCount;
@@ -37,6 +39,11 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 	}
 
 	public string FormattedSize => FormatSize(_usePhysicalSizeOnDisk ? PhysicalSizeOnDisk : LogicalSize);
+	public string TooltipText => string.Join(Environment.NewLine,
+		Name,
+		$"Logical size: {LogicalSize.ToString("N0", CultureInfo.InvariantCulture)} bytes",
+		$"Physical size: {(IsPhysicalSizeKnown ? $"{PhysicalSizeOnDisk.ToString("N0", CultureInfo.InvariantCulture)} bytes" : "unknown")}",
+		FullPath);
 	public string ChildCountLabel => IsDirectory ? $"{ChildCount:N0} items" : string.Empty;
 	public ImageSource? Thumbnail
 	{
@@ -73,7 +80,9 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		OnPropertyChanged(nameof(FullPath));
 		OnPropertyChanged(nameof(IsDirectory));
 		OnPropertyChanged(nameof(IsCloudPlaceholder));
+		OnPropertyChanged(nameof(IsPhysicalSizeKnown));
 		OnPropertyChanged(nameof(LogicalSize));
+		OnPropertyChanged(nameof(TooltipText));
 		OnPropertyChanged(nameof(PhysicalSizeOnDisk));
 		OnPropertyChanged(nameof(ChildCount));
 		OnPropertyChanged(nameof(Glyph));

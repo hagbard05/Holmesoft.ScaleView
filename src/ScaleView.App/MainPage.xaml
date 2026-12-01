@@ -16,7 +16,8 @@
         <controls:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <DataTemplate x:Key="ExplorerItemTemplate" x:DataType="viewModels:ExplorerItemViewModel">
             <Button Padding="0" Background="Transparent" BorderThickness="0" Click="ItemButton_Click" RightTapped="Item_RightTapped"
-                    Width="{x:Bind CardWidth}" AutomationProperties.Name="{x:Bind Name}">
+                    Width="{x:Bind CardWidth}" AutomationProperties.Name="{x:Bind Name}"
+                    ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
                 <StackPanel Width="{x:Bind CardWidth}" Spacing="4">
                     <Grid Width="{x:Bind ScaledSizePx}" Height="{x:Bind ScaledSizePx}" HorizontalAlignment="Center">
                         <FontIcon Glyph="{x:Bind Glyph}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx}"
@@ -59,11 +60,11 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button Grid.Column="0" Content="&#xE72B;" AutomationProperties.Name="Back" IsEnabled="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
-                    Command="{x:Bind ViewModel.GoBackCommand}" />
-            <Button Grid.Column="1" Content="&#xE72A;" AutomationProperties.Name="Forward" IsEnabled="{x:Bind ViewModel.CanGoForward, Mode=OneWay}"
-                    Command="{x:Bind ViewModel.GoForwardCommand}" />
-            <Button Grid.Column="2" Content="&#xE74A;" AutomationProperties.Name="Up" Command="{x:Bind ViewModel.GoUpCommand}" />
+            <Button Grid.Column="0" AutomationProperties.Name="Back" IsEnabled="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
+                    Command="{x:Bind ViewModel.GoBackCommand}"><SymbolIcon Symbol="Back" /></Button>
+            <Button Grid.Column="1" AutomationProperties.Name="Forward" IsEnabled="{x:Bind ViewModel.CanGoForward, Mode=OneWay}"
+                    Command="{x:Bind ViewModel.GoForwardCommand}"><SymbolIcon Symbol="Forward" /></Button>
+            <Button Grid.Column="2" AutomationProperties.Name="Up" Command="{x:Bind ViewModel.GoUpCommand}"><SymbolIcon Symbol="Up" /></Button>
             <BreadcrumbBar x:Name="PathBreadcrumb" Grid.Column="3" ItemsSource="{x:Bind ViewModel.BreadcrumbSegments}"
                            ItemTemplate="{StaticResource BreadcrumbTemplate}" ItemClicked="Breadcrumb_ItemClicked" />
             <Button Grid.Column="4" Content="{x:Bind ViewModel.SortModeLabel, Mode=OneWay}" Command="{x:Bind ViewModel.ToggleSortCommand}" />
