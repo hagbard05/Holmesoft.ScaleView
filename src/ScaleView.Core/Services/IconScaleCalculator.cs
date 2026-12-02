@@ -23,7 +23,15 @@ public static class IconScaleCalculator
 	}
 
 	public static double Calculate(ulong size, ulong minimumSize, ulong maximumSize)
+		=> Calculate(size, minimumSize, maximumSize, IconScalingCurve.Standard);
+
+	public static double Calculate(ulong size, ulong minimumSize, ulong maximumSize, IconScalingCurve curve)
 	{
+		if (!Enum.IsDefined(curve))
+		{
+			throw new ArgumentOutOfRangeException(nameof(curve));
+		}
+
 		if (maximumSize <= minimumSize)
 		{
 			return maximumSize == 0 ? MinimumIconSize : MaximumIconSize;
@@ -43,6 +51,12 @@ public static class IconScaleCalculator
 		var maximumLog = Math.Log(1.0 + maximumSize);
 		var sizeLog = Math.Log(1.0 + size);
 		var normalizedScale = (sizeLog - minimumLog) / (maximumLog - minimumLog);
+		normalizedScale = curve switch
+		{
+			IconScalingCurve.Aggressive => Math.Pow(normalizedScale, 0.65),
+			IconScalingCurve.Subtle => Math.Pow(normalizedScale, 1.5),
+			_ => normalizedScale
+		};
 		return MinimumIconSize + (normalizedScale * (MaximumIconSize - MinimumIconSize));
 	}
 }

@@ -19,7 +19,8 @@ typedef enum SV_RESULT : int32_t
 	SV_E_ACCESS_DENIED = 2,
 	SV_E_NOT_SUPPORTED = 3,
 	SV_E_CANCELLED = 4,
-	SV_E_FAIL = 5
+	SV_E_FAIL = 5,
+	SV_E_JOURNAL_INVALID = 7
 } SV_RESULT;
 
 typedef struct SV_SESSION_T* SV_SESSION;
@@ -48,6 +49,23 @@ typedef struct SV_SCAN_ENTRY
 // Entry strings and the structure are owned by the scanner and valid only during the callback.
 typedef void(__stdcall* SV_SCAN_CALLBACK)(const SV_SCAN_ENTRY* entry, void* userData);
 
+typedef struct SV_USN_CHECKPOINT
+{
+	uint64_t journalId;
+	int64_t nextUsn;
+	int64_t lowestValidUsn;
+} SV_USN_CHECKPOINT;
+
+typedef struct SV_USN_CHANGE_ENTRY
+{
+	uint64_t fileReferenceNumber;
+	uint64_t parentFileReferenceNumber;
+	uint32_t reason;
+	const wchar_t* fileName;
+} SV_USN_CHANGE_ENTRY;
+
+typedef void(__stdcall* SV_USN_CHANGE_CALLBACK)(const SV_USN_CHANGE_ENTRY* entry, void* userData);
+
 SCALEVIEW_API SV_RESULT __stdcall sv_create_session(SV_SESSION* outSession);
 SCALEVIEW_API SV_RESULT __stdcall sv_destroy_session(SV_SESSION session);
 SCALEVIEW_API SV_RESULT __stdcall sv_get_engine_version(uint32_t* outMajor, uint32_t* outMinor, uint32_t* outPatch);
@@ -56,6 +74,9 @@ SCALEVIEW_API SV_RESULT __stdcall sv_cancel_scan(SV_SESSION session);
 SCALEVIEW_API SV_RESULT __stdcall sv_extract_thumbnail(const wchar_t* itemPath, int32_t sizePx, void** outHBitmap);
 SCALEVIEW_API void __stdcall sv_free_bitmap(void* hBitmap);
 SCALEVIEW_API SV_RESULT __stdcall sv_show_context_menu(void* ownerHwnd, const wchar_t* itemPath, int32_t screenX, int32_t screenY);
+SCALEVIEW_API SV_RESULT __stdcall sv_query_usn_checkpoint(wchar_t driveLetter, SV_USN_CHECKPOINT* outCheckpoint);
+SCALEVIEW_API SV_RESULT __stdcall sv_read_usn_changes(wchar_t driveLetter, uint64_t expectedJournalId, int64_t startUsn,
+	SV_USN_CHANGE_CALLBACK callback, void* userData, int64_t* outNewNextUsn);
 
 #ifdef __cplusplus
 }

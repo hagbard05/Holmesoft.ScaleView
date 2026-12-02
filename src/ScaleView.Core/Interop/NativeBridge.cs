@@ -11,7 +11,25 @@ internal enum NativeResult : int
 	AccessDenied = 2,
 	NotSupported = 3,
 	Cancelled = 4,
-	Failure = 5
+	Failure = 5,
+	JournalInvalid = 7
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeUsnCheckpoint
+{
+	internal ulong JournalId;
+	internal long NextUsn;
+	internal long LowestValidUsn;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeUsnChangeEntry
+{
+	internal ulong FileReferenceNumber;
+	internal ulong ParentFileReferenceNumber;
+	internal uint Reason;
+	internal char* FileName;
 }
 
 [Flags]
@@ -93,6 +111,20 @@ internal static partial class NativeBridge
 	[LibraryImport(LibraryName, EntryPoint = "sv_show_context_menu", StringMarshalling = StringMarshalling.Utf16)]
 	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
 	internal static partial NativeResult sv_show_context_menu(IntPtr ownerHwnd, string itemPath, int screenX, int screenY);
+
+	[LibraryImport(LibraryName, EntryPoint = "sv_query_usn_checkpoint")]
+	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+	internal static partial NativeResult sv_query_usn_checkpoint([MarshalAs(UnmanagedType.U2)] char driveLetter, out NativeUsnCheckpoint checkpoint);
+
+	[LibraryImport(LibraryName, EntryPoint = "sv_read_usn_changes")]
+	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+	internal static unsafe partial NativeResult sv_read_usn_changes(
+		[MarshalAs(UnmanagedType.U2)] char driveLetter,
+		ulong expectedJournalId,
+		long startUsn,
+		delegate* unmanaged[Stdcall]<NativeUsnChangeEntry*, IntPtr, void> callback,
+		IntPtr userData,
+		out long newNextUsn);
 
 	internal static NativeSessionHandle CreateSession()
 	{

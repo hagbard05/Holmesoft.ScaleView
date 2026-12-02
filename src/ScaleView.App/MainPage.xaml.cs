@@ -16,6 +16,8 @@ namespace ScaleView.App;
 public sealed partial class MainPage : Page
 {
 	private readonly ShellThumbnailService _thumbnailService;
+	private readonly StorageCacheService _storageCache;
+	private readonly LicenseService _licenseService;
 	private readonly Dictionary<UIElement, RealizedThumbnail> _realizedThumbnails = [];
 	private bool _initialized;
 
@@ -23,7 +25,9 @@ public sealed partial class MainPage : Page
 	{
 		InitializeComponent();
 		_thumbnailService = new ShellThumbnailService(DispatcherQueue);
-		ViewModel = new ExplorerViewModel(new DirectoryScannerService(), DispatcherQueue);
+		_storageCache = new StorageCacheService();
+		_licenseService = new LicenseService();
+		ViewModel = new ExplorerViewModel(new DirectoryScannerService(), DispatcherQueue, _storageCache, _licenseService);
 		DataContext = ViewModel;
 		ViewModel.Items.CollectionChanged += Items_CollectionChanged;
 		Unloaded += Page_Unloaded;
@@ -37,15 +41,51 @@ public sealed partial class MainPage : Page
 		if (!_initialized)
 		{
 			_initialized = true;
+			var window = ((App)Application.Current).MainWindow ?? throw new InvalidOperationException("The application window is unavailable.");
+			var windowHandle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+			await _licenseService.InitializeAsync(windowHandle);
+			if (_licenseService.LastError is { Length: > 0 } licenseError)
+			{
+				Debug.WriteLine(licenseError);
+			}
 			await ViewModel.InitializeAsync();
+		}
+	}
+
+	private async void UpgradePro_Click(object sender, RoutedEventArgs args)
+	{
+		try
+		{
+			if (!await ViewModel.PurchaseProAsync())
+			{
+				ViewModel.ErrorMessage = _licenseService.LastError ?? "The Pro purchase could not be completed.";
+			}
+		}
+		catch (Exception exception)
+		{
+			ViewModel.ErrorMessage = $"The Pro purchase could not be completed: {exception.Message}";
+		}
+	}
+
+	private void ScalingCurve_Checked(object sender, RoutedEventArgs args)
+	{
+		if (DataContext is ExplorerViewModel viewModel &&
+			sender is RadioButton { Tag: string value } &&
+			Enum.TryParse<IconScalingCurve>(value, out var curve))
+		{
+			viewModel.ScalingCurve = curve;
 		}
 	}
 
 	private void ItemButton_Click(object sender, RoutedEventArgs args)
 	{
-		if (sender is Button { DataContext: ExplorerItemViewModel item })
+		if (FindExplorerItem(sender) is { } item)
 		{
 			ViewModel.OpenItemCommand.Execute(item);
+		}
+		else
+		{
+			Debug.WriteLine($"ItemButton_Click could not resolve an ExplorerItemViewModel for {sender.GetType().FullName}.");
 		}
 	}
 
@@ -59,9 +99,16 @@ public sealed partial class MainPage : Page
 
 	private void ExplorerItemsRepeater_ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
 	{
-		if (args.Element is FrameworkElement { DataContext: ExplorerItemViewModel item })
+		var elementIndex = sender.GetElementIndex(args.Element);
+		if (elementIndex >= 0 && elementIndex < ViewModel.Items.Count)
 		{
+			var item = ViewModel.Items[elementIndex];
+			Debug.WriteLine($"ItemsRepeater.ElementPrepared: '{item.FullPath}' (HasThumbnail={item.HasThumbnail}).");
 			StartThumbnailLoad(args.Element, item);
+		}
+		else
+		{
+			Debug.WriteLine($"ItemsRepeater.ElementPrepared could not map element {args.Element.GetType().FullName} to an item (index={elementIndex}, itemCount={ViewModel.Items.Count}).");
 		}
 	}
 
@@ -140,10 +187,13 @@ public sealed partial class MainPage : Page
 		}
 	}
 
-	private async void Item_RightTapped(object sender, RightTappedRoutedEventArgs args)
+	private async void OnItemRightTapped(object sender, RightTappedRoutedEventArgs args)
 	{
-		if (sender is not FrameworkElement { DataContext: ExplorerItemViewModel item } || XamlRoot is null)
+		var item = FindExplorerItem(sender) ?? FindExplorerItem(args.OriginalSource);
+		Debug.WriteLine($"OnItemRightTapped: ExplorerItemViewModel found={item is not null}; sender={sender?.GetType().FullName ?? "<null>"}; originalSource={args.OriginalSource?.GetType().FullName ?? "<null>"}.");
+		if (item is null || XamlRoot is null)
 		{
+			Debug.WriteLine($"OnItemRightTapped stopped: itemFound={item is not null}, XamlRootAvailable={XamlRoot is not null}.");
 			return;
 		}
 
@@ -158,11 +208,18 @@ public sealed partial class MainPage : Page
 				owner,
 				checked((int)Math.Round(position.X * scale)),
 				checked((int)Math.Round(position.Y * scale)));
+			Debug.WriteLine($"OnItemRightTapped: item='{item.FullPath}', scale={scale}, screen=({screenPoint.X},{screenPoint.Y}).");
 
-			await Task.Run(() => NativeShellInterop.ShowContextMenu(owner, item.FullPath, screenPoint.X, screenPoint.Y));
+			var result = await Task.Run(() => NativeShellInterop.ShowContextMenuWithResult(owner, item.FullPath, screenPoint.X, screenPoint.Y));
+			Debug.WriteLine($"sv_show_context_menu('{item.FullPath}') returned SV_RESULT={result}.");
+			if (result != 0)
+			{
+				throw new InvalidOperationException($"sv_show_context_menu returned SV_RESULT {result}.");
+			}
 		}
 		catch (Exception exception)
 		{
+			Debug.WriteLine($"OnItemRightTapped failed for '{item.FullPath}': {exception}");
 			ViewModel.ErrorMessage = $"Unable to show the shell context menu: {exception.Message}";
 		}
 		finally
@@ -172,6 +229,28 @@ public sealed partial class MainPage : Page
 				ViewModel.RefreshCommand.Execute(null);
 			}
 		}
+	}
+
+	private ExplorerItemViewModel? FindExplorerItem(object? source)
+	{
+		for (var element = source as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
+		{
+			if (element is FrameworkElement { DataContext: ExplorerItemViewModel item })
+			{
+				return item;
+			}
+
+			if (element is UIElement uiElement)
+			{
+				var index = ExplorerItemsRepeater.GetElementIndex(uiElement);
+				if (index >= 0 && index < ViewModel.Items.Count)
+				{
+					return ViewModel.Items[index];
+				}
+			}
+		}
+
+		return null;
 	}
 
 	private void Page_Unloaded(object sender, RoutedEventArgs args)

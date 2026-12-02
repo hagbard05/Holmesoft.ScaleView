@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using Microsoft.UI.Xaml.Media;
 using ScaleView.App.Services;
 using ScaleView.Core.Models;
@@ -45,6 +46,19 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		$"Physical size: {(IsPhysicalSizeKnown ? $"{PhysicalSizeOnDisk.ToString("N0", CultureInfo.InvariantCulture)} bytes" : "unknown")}",
 		FullPath);
 	public string ChildCountLabel => IsDirectory ? $"{ChildCount:N0} items" : string.Empty;
+	private string _mediaCompositionLabel = string.Empty;
+	public string MediaCompositionLabel
+	{
+		get => _mediaCompositionLabel;
+		private set
+		{
+			if (SetProperty(ref _mediaCompositionLabel, value))
+			{
+				OnPropertyChanged(nameof(HasMediaComposition));
+			}
+		}
+	}
+	public bool HasMediaComposition => !string.IsNullOrWhiteSpace(MediaCompositionLabel);
 	public ImageSource? Thumbnail
 	{
 		get => _thumbnail;
@@ -73,7 +87,11 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		cancellationToken.ThrowIfCancellationRequested();
 		if (thumbnail is not null)
 		{
-			Thumbnail = thumbnail;
+			await thumbnailService.RunOnUiThreadAsync(() =>
+			{
+				Thumbnail = thumbnail;
+				Debug.WriteLine($"Applied Thumbnail/HasThumbnail notifications for '{FullPath}' on UI thread {Environment.CurrentManagedThreadId}.");
+			}, cancellationToken);
 		}
 	}
 
@@ -95,6 +113,11 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 	}
 
 	internal ulong GetSize(bool usePhysicalSizeOnDisk) => usePhysicalSizeOnDisk ? PhysicalSizeOnDisk : LogicalSize;
+
+	internal void UpdateMediaComposition(string? mediaComposition)
+	{
+		MediaCompositionLabel = mediaComposition ?? string.Empty;
+	}
 
 	internal void UpdateSizeMode(bool usePhysicalSizeOnDisk)
 	{

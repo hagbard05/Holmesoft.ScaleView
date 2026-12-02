@@ -54,8 +54,10 @@
   </ItemGroup>
 
   <Target Name="CopyScaleViewNativeDllToAppX" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(Platform)' == 'x64' Or '$(Platform)' == 'ARM64'">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\..\ScaleView.Core.Native\$(Platform)\$(Configuration)\ScaleView.Core.Native.dll')" Text="The ScaleView.Core.Native.dll build output is missing for $(Platform)|$(Configuration)." />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\ScaleView.Core.Native\$(Platform)\$(Configuration)\ScaleView.Core.Native.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="false" />
     <MakeDir Directories="$(OutDir)AppX" />
-    <Copy SourceFiles="$(OutDir)ScaleView.Core.Native.dll" DestinationFolder="$(OutDir)AppX" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\ScaleView.Core.Native\$(Platform)\$(Configuration)\ScaleView.Core.Native.dll" DestinationFolder="$(OutDir)AppX" SkipUnchangedFiles="false" />
   </Target>
 
   <!--

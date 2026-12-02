@@ -1,7 +1,7 @@
 # Holmesoft ScaleView — Software Architecture Document
 
 **Version:** 1.0  
-**Status:** Architecture baseline with Phases 1–4 implementation complete; large-directory validation pending
+**Status:** Architecture baseline with Phases 1–5 implementation and test verification complete; large-directory validation and duplicate insights pending
 **Product:** Native Windows 11 visual file explorer
 
 ## 1. Purpose and scope
@@ -56,7 +56,7 @@ Core owns the logarithmic, clamped icon scaling rule. For physical item footprin
 
 An empty snapshot and a directory containing only zero-byte items use the 48 px minimum. When all items have the same positive footprint (`M == m > 0`), they use 256 px because each item is the maximum in that snapshot. Guard invalid numeric input and keep the result within **[48 px, 256 px]**. The observed minimum and maximum provide the logarithmic normalization range; Pro may later offer custom curves. Folder footprint is the recursively aggregated size of descendants, subject to the scan's completeness and reparse-point rules.
 
-The Pro persistence service uses `Microsoft.Data.Sqlite` with write-ahead logging. Cache writes are transactional and keyed by stable volume and filesystem identities where available; cached records include scan time and validity/change-journal state so stale data is not presented as current. The licensing service uses `Windows.Services.Store` to query and purchase the one-time Pro add-on. Licensing is represented behind an interface so unavailable Store state is distinguishable from a confirmed Free license.
+The Pro persistence service uses `Microsoft.Data.Sqlite` with write-ahead logging, a versioned schema, transactional node upserts, and per-drive USN checkpoints. Cached entries include sizes, attributes, media categories, and update times. A changed, inaccessible, or invalid journal causes the affected drive cache to be bypassed or invalidated and the current folder to be live-scanned. The licensing service uses `Windows.Services.Store` to query and purchase the one-time Pro add-on; Store failures default safely to Free mode. Licensing is represented behind an interface, and `DebugForcePro` is a local development override.
 
 ### 3.3 `ScaleView.Core.Native`
 
@@ -68,9 +68,9 @@ Native responsibilities:
 2. **Portable fallback:** use `FindFirstFileExW` with `FindExInfoBasic` and `FIND_FIRST_EX_LARGE_FETCH`, with a compatibility retry and extended-length paths. A bounded `std::jthread` pool computes immediate-child subtree totals in parallel and invokes callbacks as children finish. Non-recursive scans emit direct entries without descending into child folders.
 3. **Size awareness:** report `LogicalSize` separately from `PhysicalSizeOnDisk`, and report cloud-placeholder/reparse attributes so Core can distinguish hydrated, sparse, compressed, or online-only content. Physical size uses allocated size from `GetCompressedFileSizeW` in the walker and handle allocation information in the MFT engine. Recall-on-open/data-access placeholders report their logical size and known zero local physical size. `SV_FLAG_PHYSICAL_SIZE_UNKNOWN` distinguishes unaggregated or unavailable physical size from known zero; Core exposes this as `FileSystemNode.IsPhysicalSizeKnown`.
 4. **Cancellation and links:** `SV_SESSION_T` owns a sticky atomic cancellation flag. The scanner checks it during MFT enumeration, directory traversal, worker processing, and callback delivery. Directory reparse points and cloud-placeholder directories are not traversed; cancellation returns `SV_E_CANCELLED`.
-5. **Incremental change tracking:** read and manage the NTFS USN Change Journal for Pro drive-cache refresh. Persist the journal ID and next USN; detect journal deletion, wrap, gaps, or unsupported volumes and request a full rescan rather than claiming an incremental result is complete.
+5. **Incremental change tracking:** query NTFS USN checkpoints and read journal deltas for Pro cache validation. Persist the journal ID and next USN; detect journal deletion, wrap, gaps, or unsupported volumes and invalidate the drive cache rather than claiming an incremental result is complete. A scan checkpoint is captured before scanning and committed only after successful completion so changes during a scan remain visible to the next delta read.
 6. **Thumbnails:** obtain shell thumbnails through `IShellItemImageFactory`, requesting the thumbnail first and retrying with the high-DPI system icon when no thumbnail exists. The app limits concurrent extraction to four workers, converts returned `HBITMAP` data to top-down BGRA pixels, and frees every native bitmap after conversion. A 400-entry path-keyed LRU cache avoids repeated shell work; recycled repeater elements cancel queued requests.
-7. **Shell actions:** invoke native `IContextMenu` for the selected shell item(s), preserving Windows shell verbs and ownership rules. COM is initialized with an apartment guard that tolerates `RPC_E_CHANGED_MODE`; menus, COM interfaces, and returned bitmaps have deterministic cleanup. Invocation occurs synchronously on the owning UI thread/window context and never exposes raw COM interfaces to managed code. A successful operation refreshes the current listing when the selected path no longer exists.
+7. **Shell actions:** invoke native `IContextMenu` for the selected shell item(s), preserving Windows shell verbs and ownership rules. Context menus run on a dedicated STA worker with an owned hidden window so shell extensions can pump menu messages without blocking the WinUI dispatcher. Menus and COM interfaces have deterministic cleanup, and raw COM interfaces never cross into managed code. A successful operation refreshes the current listing when the selected path no longer exists.
 
 The ABI is declared in `ScaleViewNative.h` and exported by `ScaleView.Core.Native.dll`. It reports engine version 1.0.0, uses `SV_RESULT` status values, and owns sessions through create/destroy calls. Scan results are delivered through a caller-provided `SV_SCAN_CALLBACK` using the sequential `SV_SCAN_ENTRY` layout; entry strings and structures remain valid only during the callback, and scan cancellation is session-scoped. The callback reports the requested directory's immediate entries; recursive mode aggregates each immediate directory's descendants into its logical and physical sizes and direct child count. The Core `DirectoryScannerService` runs this synchronous native operation off the caller's thread and streams callbacks through a bounded channel as `IAsyncEnumerable<FileSystemNode>`; cancellation tokens call `sv_cancel_scan`. Thumbnail extraction returns an opaque bitmap handle paired with `sv_free_bitmap`. Thumbnail and context-menu operations remain `SV_E_NOT_SUPPORTED` contract stubs. All ABI calls return explicit statuses except bitmap release, which is a void cleanup call.
 
@@ -79,10 +79,10 @@ Use WIL `wil::unique_handle` for owned handles and `Microsoft::WRL::ComPtr` for 
 ## 4. Core data flow
 
 1. The user selects a folder or volume. The ViewModel requests a scan through a Core service and provides cancellation/progress context.
-2. Core chooses a valid Pro cache result only when licensed and current; otherwise it starts a live scan. The native layer selects MFT scanning where available and falls back to directory enumeration.
+2. Core displays cached Pro children first when licensed, then verifies their drive journal and runs a live scan; journal changes invalidate cached drive records. Without Pro, a valid journal, or an available cache, it starts a live scan. The native layer selects MFT scanning where available and falls back to directory enumeration.
 3. Native results flow to Core in bounded batches. Each item carries its path/name, item kind, logical and physical size (with validity), attributes, and scan status. Core aggregates descendant footprints and computes presentation sizes.
 4. The ViewModel publishes incremental results. The virtualized grid realizes only visible items; sorting and navigation remain independent of native allocation lifetimes. The current view provides back/forward/up and breadcrumb navigation, editable path entry, size/name sorting, physical/logical size selection, and refresh/cancel controls.
-5. When Pro cache is active, Core commits scan data and USN state atomically. Journal gaps invalidate incremental state and trigger a full refresh. Licensing checks gate Pro-only behavior, but never block Free navigation and live scans.
+5. When Pro cache is active, Core commits scan data transactionally and persists a pre-scan USN checkpoint only after a successful scan. Journal gaps invalidate incremental state and trigger a live refresh. Licensing checks gate Pro-only cache, media-composition badges, and custom scaling curves, but never block Free navigation and live scans.
 6. Thumbnail requests and shell-menu invocations are explicit native operations for selected items, not implicit side effects of enumeration.
 
 ## 5. Size and filesystem semantics
@@ -108,7 +108,7 @@ Free mode must remain useful offline and without Store sign-in. A failed/unavail
 
 ## 7. Persistence outline
 
-The Pro SQLite database is local application data and uses WAL mode. A normalized initial schema should cover volume identity and capabilities; filesystem entries and their logical/physical sizes and attributes; scan/checkpoint metadata; and per-volume USN journal ID/next-USN state. Schema migrations are versioned. A scan batch and its checkpoint are committed consistently; on cancellation or failure, incomplete state is distinguishable and is not promoted to a complete snapshot. The cache is a performance aid, not the sole source of truth.
+The Pro SQLite database is stored in packaged `ApplicationData.Current.LocalFolder`, with a `%LocalAppData%\Holmesoft\ScaleView\cache.db` fallback for unpackaged/test runs, and uses WAL mode with `synchronous=NORMAL`. Schema version 1 contains `VolumeCheckpoints` and `CachedNodes`, indexed by `ParentPath`; node upserts are transactional. Media composition is derived from cached descendant file categories and sizes. The cache is a performance aid, not the sole source of truth. Duplicate insights remain planned and are not implemented in this phase.
 
 ## 8. Interop, reliability, and security
 

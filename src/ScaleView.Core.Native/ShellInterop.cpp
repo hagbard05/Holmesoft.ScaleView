@@ -10,6 +10,7 @@
 #include <thread>
 #include <type_traits>
 #include <wrl/client.h>
+#include <cwchar>
 
 #pragma comment(lib, "Comctl32.lib")
 #pragma comment(lib, "Shell32.lib")
@@ -18,6 +19,35 @@
 
 namespace
 {
+	void LogShellFailure(const wchar_t* stage, HRESULT result) noexcept
+	{
+		wchar_t message[256]{};
+		swprintf_s(message, L"ScaleView shell failure at %s: HRESULT=0x%08X.\n", stage, static_cast<unsigned int>(result));
+		OutputDebugStringW(message);
+	}
+
+	void LogWin32Failure(const wchar_t* stage, DWORD error) noexcept
+	{
+		wchar_t message[256]{};
+		swprintf_s(message, L"ScaleView Win32 failure at %s: GetLastError=%lu.\n", stage, error);
+		OutputDebugStringW(message);
+	}
+
+	std::wstring NormalizeShellPath(const wchar_t* itemPath)
+	{
+		constexpr wchar_t extendedPrefix[] = L"\\\\?\\";
+		constexpr wchar_t extendedUncPrefix[] = L"\\\\?\\UNC\\";
+		if (_wcsnicmp(itemPath, extendedUncPrefix, std::size(extendedUncPrefix) - 1) == 0)
+		{
+			return std::wstring(L"\\\\") + (itemPath + std::size(extendedUncPrefix) - 1);
+		}
+		if (_wcsnicmp(itemPath, extendedPrefix, std::size(extendedPrefix) - 1) == 0)
+		{
+			return std::wstring(itemPath + std::size(extendedPrefix) - 1);
+		}
+		return itemPath;
+	}
+
 	class ComApartment final
 	{
 	public:
@@ -179,9 +209,10 @@ namespace
 	HBITMAP CreateTopDownBgraBitmap(HBITMAP source) noexcept
 	{
 		BITMAP sourceInfo{};
-		if (GetObjectW(source, sizeof(sourceInfo), &sourceInfo) != sizeof(sourceInfo) ||
-			sourceInfo.bmWidth <= 0 || sourceInfo.bmHeight <= 0)
+		const int objectSize = GetObjectW(source, sizeof(sourceInfo), &sourceInfo);
+		if (objectSize != sizeof(sourceInfo) || sourceInfo.bmWidth <= 0 || sourceInfo.bmHeight <= 0)
 		{
+			LogWin32Failure(L"GetObjectW(shell HBITMAP)", GetLastError());
 			return nullptr;
 		}
 
@@ -197,6 +228,7 @@ namespace
 		HBITMAP dib = CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixelData, nullptr, 0);
 		if (dib == nullptr || pixelData == nullptr)
 		{
+			LogWin32Failure(L"CreateDIBSection", GetLastError());
 			if (dib != nullptr)
 			{
 				DeleteObject(dib);
@@ -206,9 +238,16 @@ namespace
 
 		std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDestroyer> dibOwner(dib);
 		ScreenDeviceContext deviceContext;
-		if (deviceContext.Get() == nullptr || GetDIBits(deviceContext.Get(), source, 0,
-			static_cast<UINT>(sourceInfo.bmHeight), pixelData, &bitmapInfo, DIB_RGB_COLORS) != sourceInfo.bmHeight)
+		if (deviceContext.Get() == nullptr)
 		{
+			LogWin32Failure(L"GetDC", GetLastError());
+			return nullptr;
+		}
+		const int copiedRows = GetDIBits(deviceContext.Get(), source, 0,
+			static_cast<UINT>(sourceInfo.bmHeight), pixelData, &bitmapInfo, DIB_RGB_COLORS);
+		if (copiedRows != sourceInfo.bmHeight)
+		{
+			LogWin32Failure(L"GetDIBits(shell HBITMAP)", GetLastError());
 			return nullptr;
 		}
 
@@ -360,6 +399,7 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 		HRESULT result = SHCreateItemFromParsingName(itemPath, nullptr, IID_PPV_ARGS(&factory));
 		if (FAILED(result))
 		{
+			LogShellFailure(L"SHCreateItemFromParsingName(thumbnail)", result);
 			return MapShellError(result);
 		}
 
@@ -368,6 +408,7 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 		result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &bitmap);
 		if (FAILED(result) || bitmap == nullptr)
 		{
+			LogShellFailure(L"IShellItemImageFactory::GetImage(THUMBNAILONLY)", result);
 			if (bitmap != nullptr)
 			{
 				DeleteObject(bitmap);
@@ -377,6 +418,7 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 		}
 		if (FAILED(result) || bitmap == nullptr)
 		{
+			LogShellFailure(L"IShellItemImageFactory::GetImage(default)", result);
 			if (bitmap != nullptr)
 			{
 				DeleteObject(bitmap);
@@ -386,6 +428,7 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 		}
 		if (FAILED(result))
 		{
+			LogShellFailure(L"IShellItemImageFactory::GetImage(ICONONLY)", result);
 			return MapShellError(result);
 		}
 		if (bitmap == nullptr)
@@ -397,6 +440,7 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 		std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDestroyer> bgraBitmap(CreateTopDownBgraBitmap(bitmap));
 		if (!bgraBitmap)
 		{
+			OutputDebugStringW(L"ScaleView could not convert the shell HBITMAP to a top-down BGRA DIB.\n");
 			return SV_E_FAIL;
 		}
 
@@ -419,7 +463,11 @@ SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** 
 		}
 
 		*outHBitmap = nullptr;
-		const std::wstring path(itemPath);
+		const std::wstring path = NormalizeShellPath(itemPath);
+		if (path != itemPath)
+		{
+			OutputDebugStringW((std::wstring(L"ScaleView normalized extended shell path: '") + itemPath + L"' -> '" + path + L"'.\n").c_str());
+		}
 		SV_RESULT result = SV_E_FAIL;
 		std::jthread thumbnailThread([&result, &bitmap = *outHBitmap, path, sizePx]() noexcept
 		{
@@ -458,7 +506,11 @@ SV_RESULT ShowShellContextMenu(void* ownerHwnd, const wchar_t* itemPath, int32_t
 			return SV_E_INVALID_ARG;
 		}
 
-		const std::wstring path(itemPath);
+		const std::wstring path = NormalizeShellPath(itemPath);
+		if (path != itemPath)
+		{
+			OutputDebugStringW((std::wstring(L"ScaleView normalized extended shell path: '") + itemPath + L"' -> '" + path + L"'.\n").c_str());
+		}
 		SV_RESULT result = SV_E_FAIL;
 		std::jthread menuThread([&result, owner = static_cast<HWND>(ownerHwnd), path, screenX, screenY]() noexcept
 		{

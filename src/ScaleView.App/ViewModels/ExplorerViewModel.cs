@@ -3,6 +3,7 @@ using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
+using ScaleView.Core.Interop;
 using ScaleView.Core.Models;
 using ScaleView.Core.Services;
 
@@ -11,6 +12,9 @@ namespace ScaleView.App.ViewModels;
 public sealed partial class ExplorerViewModel : ObservableObject
 {
 	private readonly DirectoryScannerService _scanner;
+	private readonly StorageCacheService _storageCache;
+	private readonly ILicenseService _licenseService;
+	private readonly DispatcherQueue _dispatcherQueue;
 	private readonly DispatcherQueueTimer _scaleTimer;
 	private readonly Dictionary<string, ExplorerItemViewModel> _itemsByPath = new(StringComparer.OrdinalIgnoreCase);
 	private readonly Stack<string> _backHistory = [];
@@ -18,10 +22,18 @@ public sealed partial class ExplorerViewModel : ObservableObject
 	private CancellationTokenSource? _scanCancellation;
 	private bool _isNavigatingHistory;
 
-	public ExplorerViewModel(DirectoryScannerService scanner, DispatcherQueue dispatcherQueue)
+	public ExplorerViewModel(
+		DirectoryScannerService scanner,
+		DispatcherQueue dispatcherQueue,
+		StorageCacheService storageCache,
+		ILicenseService licenseService)
 	{
 		_scanner = scanner ?? throw new ArgumentNullException(nameof(scanner));
 		ArgumentNullException.ThrowIfNull(dispatcherQueue);
+		_dispatcherQueue = dispatcherQueue;
+		_storageCache = storageCache ?? throw new ArgumentNullException(nameof(storageCache));
+		_licenseService = licenseService ?? throw new ArgumentNullException(nameof(licenseService));
+		_licenseService.LicenseChanged += LicenseService_LicenseChanged;
 		_scaleTimer = dispatcherQueue.CreateTimer();
 		_scaleTimer.Interval = TimeSpan.FromMilliseconds(150);
 		_scaleTimer.IsRepeating = false;
@@ -38,6 +50,35 @@ public sealed partial class ExplorerViewModel : ObservableObject
 	public ObservableCollection<BreadcrumbSegment> BreadcrumbSegments { get; } = [];
 	public string SortModeLabel => SortBySize ? "Sort: Size" : "Sort: Name";
 	public string SizeModeLabel => UsePhysicalSizeOnDisk ? "Physical size" : "Logical size";
+	public bool IsProUnlocked => _licenseService.IsProUnlocked;
+	public bool IsFreeTier => !IsProUnlocked;
+	public string LicenseTierLabel => IsProUnlocked ? "Pro" : "Free";
+	public bool DebugForcePro
+	{
+		get => _licenseService.DebugForcePro;
+		set
+		{
+			if (_licenseService.DebugForcePro != value)
+			{
+				_licenseService.DebugForcePro = value;
+				OnPropertyChanged();
+			}
+		}
+	}
+	public string ScalingCurveLabel => $"Scaling: {ScalingCurve}";
+
+	private IconScalingCurve _scalingCurve = IconScalingCurve.Standard;
+	public IconScalingCurve ScalingCurve
+	{
+		get => _scalingCurve;
+		set
+		{
+			if (SetProperty(ref _scalingCurve, value))
+			{
+				OnScalingCurveChanged(value);
+			}
+		}
+	}
 
 	[ObservableProperty]
 	public partial string CurrentPath { get; set; }
@@ -72,6 +113,18 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		SortItems();
 	}
 
+	private void OnScalingCurveChanged(IconScalingCurve value)
+	{
+		if (!IsProUnlocked && value != IconScalingCurve.Standard)
+		{
+			ScalingCurve = IconScalingCurve.Standard;
+			return;
+		}
+
+		OnPropertyChanged(nameof(ScalingCurveLabel));
+		RecalculateIconSizes();
+	}
+
 	partial void OnUsePhysicalSizeOnDiskChanged(bool value)
 	{
 		OnPropertyChanged(nameof(SizeModeLabel));
@@ -79,11 +132,12 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		{
 			item.UpdateSizeMode(value);
 		}
-
 		UpdateTotalSize();
 		ScheduleScaleRecalculation();
 		SortItems();
 	}
+
+	public Task<bool> PurchaseProAsync() => _licenseService.PurchaseProAsync();
 
 	[RelayCommand]
 	private async Task NavigateToAsync(string path)
@@ -241,6 +295,51 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 		try
 		{
+			if (IsProUnlocked)
+			{
+				try
+				{
+					var cachedNodes = await _storageCache.TryGetCachedChildrenAsync(fullPath, cancellationToken);
+					foreach (var cached in cachedNodes)
+					{
+						var item = new ExplorerItemViewModel(cached.Node);
+						item.UpdateSizeMode(UsePhysicalSizeOnDisk);
+						item.UpdateMediaComposition(cached.MediaComposition);
+						_itemsByPath[NormalizeItemPath(cached.Node.FullPath)] = item;
+						Items.Add(item);
+					}
+					UpdateTotalSize();
+					ItemCountLabel = $"{Items.Count:N0} items";
+					SortItems();
+
+					if (TryGetDriveLetter(fullPath, out var driveLetter))
+					{
+						var cacheIsCurrent = await _storageCache.SyncVolumeDeltasAsync(driveLetter, cancellationToken);
+						if (!cacheIsCurrent)
+						{
+						Items.Clear();
+						_itemsByPath.Clear();
+						TotalDirectorySizeFormatted = "0 B";
+						ItemCountLabel = "0 items";
+					}
+					}
+				}
+				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+				{
+					throw;
+				}
+				catch (Exception exception)
+				{
+					Debug.WriteLine($"Pro cache verification failed for '{fullPath}': {exception}");
+					ErrorMessage = $"Pro cache unavailable; refreshing from disk: {exception.Message}";
+				}
+			}
+
+			var scannedNodes = new Dictionary<string, FileSystemNode>(StringComparer.OrdinalIgnoreCase);
+			var scanCheckpoint = IsProUnlocked && TryGetDriveLetter(fullPath, out var scanDriveLetter)
+				? await _storageCache.QueryVolumeCheckpointAsync(scanDriveLetter, cancellationToken)
+				: null;
+			var scanCompleted = false;
 			await foreach (var node in _scanner.ScanDirectoryAsync(fullPath, recursive: true, cancellationToken))
 			{
 				if (cancellationToken.IsCancellationRequested)
@@ -248,7 +347,9 @@ public sealed partial class ExplorerViewModel : ObservableObject
 					break;
 				}
 
-				if (_itemsByPath.TryGetValue(node.FullPath, out var existing))
+				var itemPath = NormalizeItemPath(node.FullPath);
+				scannedNodes[itemPath] = node;
+				if (_itemsByPath.TryGetValue(itemPath, out var existing))
 				{
 					existing.UpdateNode(node);
 					existing.UpdateSizeMode(UsePhysicalSizeOnDisk);
@@ -256,7 +357,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				else
 				{
 					var item = new ExplorerItemViewModel(node);
-					_itemsByPath.Add(node.FullPath, item);
+					_itemsByPath.Add(itemPath, item);
 					Items.Add(item);
 				}
 
@@ -264,6 +365,31 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				UpdateTotalSize();
 				SortItems();
 				ScheduleScaleRecalculation();
+			}
+			scanCompleted = !cancellationToken.IsCancellationRequested;
+
+			if (IsProUnlocked && scanCompleted)
+			{
+				try
+				{
+					await _storageCache.UpsertNodesAsync(scannedNodes.Values, cancellationToken);
+					foreach (var item in Items.Where(item => item.IsDirectory))
+					{
+						item.UpdateMediaComposition(await _storageCache.GetMediaCompositionAsync(item.FullPath, cancellationToken));
+					}
+					if (scanCheckpoint is { } checkpoint)
+					{
+						await _storageCache.SaveVolumeCheckpointAsync(checkpoint, cancellationToken);
+					}
+				}
+				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+				{
+				}
+				catch (Exception exception)
+				{
+					Debug.WriteLine($"Could not update Pro cache for '{fullPath}': {exception}");
+					ErrorMessage = $"The live scan completed, but the Pro cache could not be updated: {exception.Message}";
+				}
 			}
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -322,8 +448,66 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		var maximum = sizes.Max();
 		foreach (var item in Items)
 		{
-			item.ScaledSizePx = IconScaleCalculator.Calculate(item.GetSize(UsePhysicalSizeOnDisk), minimum, maximum);
+			var curve = IsProUnlocked ? ScalingCurve : IconScalingCurve.Standard;
+			item.ScaledSizePx = IconScaleCalculator.Calculate(item.GetSize(UsePhysicalSizeOnDisk), minimum, maximum, curve);
 		}
+	}
+
+	private void LicenseService_LicenseChanged(object? sender, EventArgs args)
+	{
+		void UpdateLicenseBindings()
+		{
+			OnPropertyChanged(nameof(IsProUnlocked));
+			OnPropertyChanged(nameof(IsFreeTier));
+			OnPropertyChanged(nameof(LicenseTierLabel));
+			OnPropertyChanged(nameof(DebugForcePro));
+			if (!IsProUnlocked)
+			{
+				ScalingCurve = IconScalingCurve.Standard;
+				foreach (var item in Items)
+				{
+					item.UpdateMediaComposition(null);
+				}
+			}
+			else if (!string.IsNullOrEmpty(CurrentPath))
+			{
+				_ = NavigateToPathAsync(CurrentPath, addHistory: false);
+			}
+			RecalculateIconSizes();
+		}
+
+		if (_dispatcherQueue.HasThreadAccess)
+		{
+			UpdateLicenseBindings();
+		}
+		else if (!_dispatcherQueue.TryEnqueue(UpdateLicenseBindings))
+		{
+			Debug.WriteLine("Could not apply a license change because the UI dispatcher is unavailable.");
+		}
+	}
+
+	private static bool TryGetDriveLetter(string path, out char driveLetter)
+	{
+		var root = Path.GetPathRoot(NormalizeItemPath(path));
+		if (root is { Length: >= 2 } && root[1] == ':')
+		{
+			driveLetter = root[0];
+			return true;
+		}
+
+		driveLetter = default;
+		return false;
+	}
+
+	private static string NormalizeItemPath(string path)
+	{
+		const string uncPrefix = "\\\\?\\UNC\\";
+		const string extendedPrefix = "\\\\?\\";
+		if (path.StartsWith(uncPrefix, StringComparison.OrdinalIgnoreCase))
+		{
+			return "\\\\" + path[uncPrefix.Length..];
+		}
+		return path.StartsWith(extendedPrefix, StringComparison.OrdinalIgnoreCase) ? path[extendedPrefix.Length..] : path;
 	}
 
 	private void ScheduleScaleRecalculation()

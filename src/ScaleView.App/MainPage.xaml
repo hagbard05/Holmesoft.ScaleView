@@ -15,7 +15,7 @@
     <Page.Resources>
         <controls:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <DataTemplate x:Key="ExplorerItemTemplate" x:DataType="viewModels:ExplorerItemViewModel">
-            <Grid Background="Transparent" IsRightTapEnabled="True" RightTapped="Item_RightTapped">
+            <Grid Background="Transparent" IsRightTapEnabled="True" RightTapped="OnItemRightTapped">
                 <Button Padding="0" Background="Transparent" BorderThickness="0" Click="ItemButton_Click"
                         Width="{x:Bind CardWidth}" AutomationProperties.Name="{x:Bind Name}"
                         ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
@@ -34,10 +34,15 @@
                             </Border>
                         </Grid>
                         <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Center" />
-                        <Border Background="{ThemeResource SystemControlBackgroundAltHighBrush}" CornerRadius="10"
-                                Padding="8,2" HorizontalAlignment="Center">
-                            <TextBlock Text="{x:Bind FormattedSize}" FontWeight="SemiBold" />
-                        </Border>
+                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                            <Border Background="{ThemeResource SystemControlBackgroundAltHighBrush}" CornerRadius="10" Padding="8,2">
+                                <TextBlock Text="{x:Bind FormattedSize}" FontWeight="SemiBold" />
+                            </Border>
+                            <Border Background="{ThemeResource SystemControlBackgroundAltHighBrush}" CornerRadius="10" Padding="8,2"
+                                    Visibility="{x:Bind HasMediaComposition, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind MediaCompositionLabel, Mode=OneWay}" FontSize="11" Opacity="0.8" />
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
                 </Button>
             </Grid>
@@ -63,6 +68,9 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" AutomationProperties.Name="Back" IsEnabled="{x:Bind ViewModel.CanGoBack, Mode=OneWay}"
                     Command="{x:Bind ViewModel.GoBackCommand}"><SymbolIcon Symbol="Back" /></Button>
@@ -73,8 +81,31 @@
                            ItemTemplate="{StaticResource BreadcrumbTemplate}" ItemClicked="Breadcrumb_ItemClicked" />
             <Button Grid.Column="4" Content="{x:Bind ViewModel.SortModeLabel, Mode=OneWay}" Command="{x:Bind ViewModel.ToggleSortCommand}" />
             <Button Grid.Column="5" Content="{x:Bind ViewModel.SizeModeLabel, Mode=OneWay}" Command="{x:Bind ViewModel.ToggleSizeModeCommand}" />
-            <Button Grid.Column="6" Content="Edit path" Click="TogglePathEditor_Click" />
-            <Button x:Name="RefreshCancelButton" Grid.Column="7" Content="Refresh / Cancel" Click="RefreshCancelButton_Click" />
+            <Border Grid.Column="6" CornerRadius="10" Padding="10,4" VerticalAlignment="Center"
+                    Background="{ThemeResource SystemControlBackgroundAltHighBrush}">
+                <TextBlock Text="{x:Bind ViewModel.LicenseTierLabel, Mode=OneWay}" FontWeight="SemiBold" />
+            </Border>
+            <Button Grid.Column="7" Content="Upgrade to Pro" Click="UpgradePro_Click"
+                    Visibility="{x:Bind ViewModel.IsFreeTier, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}" />
+            <Button Grid.Column="8" Content="Settings">
+                <Button.Flyout>
+                    <Flyout>
+                        <StackPanel Spacing="8" MinWidth="220">
+                            <ToggleSwitch Header="Debug: Force Pro" IsOn="{x:Bind ViewModel.DebugForcePro, Mode=TwoWay}" />
+                            <TextBlock Text="Icon scaling curve" FontWeight="SemiBold" />
+                            <RadioButton Content="Standard" Tag="Standard" IsChecked="True" Checked="ScalingCurve_Checked"
+                                         IsEnabled="{x:Bind ViewModel.IsProUnlocked, Mode=OneWay}" />
+                            <RadioButton Content="Aggressive" Tag="Aggressive" Checked="ScalingCurve_Checked"
+                                         IsEnabled="{x:Bind ViewModel.IsProUnlocked, Mode=OneWay}" />
+                            <RadioButton Content="Subtle" Tag="Subtle" Checked="ScalingCurve_Checked"
+                                         IsEnabled="{x:Bind ViewModel.IsProUnlocked, Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind ViewModel.ScalingCurveLabel, Mode=OneWay}" Opacity="0.75" />
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <Button Grid.Column="9" Content="Edit path" Click="TogglePathEditor_Click" />
+            <Button x:Name="RefreshCancelButton" Grid.Column="10" Content="Refresh / Cancel" Click="RefreshCancelButton_Click" />
         </Grid>
         <TextBox x:Name="PathEditor" Grid.Row="0" Visibility="Collapsed" PlaceholderText="Enter a folder path"
                  KeyDown="PathEditor_KeyDown" />

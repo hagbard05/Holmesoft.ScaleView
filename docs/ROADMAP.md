@@ -1,6 +1,6 @@
 # Holmesoft ScaleView Roadmap
 
-This roadmap records the delivery sequence. Phases 1–3 are implemented; large-directory runtime validation remains pending. Phase 4 shell interop is implemented and build verification is underway. Phase 5 remains planned. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
+This roadmap records the delivery sequence. Phases 1–5 are implemented and build/test verified; large-directory runtime validation and duplicate insights remain pending. Each phase should preserve the architecture contracts in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Phase 1: Native C ABI & P/Invoke Bridge
 
@@ -31,8 +31,9 @@ This roadmap records the delivery sequence. Phases 1–3 are implemented; large-
 
 ## Phase 5: SQLite + USN Journal Cache & Store IAP
 
-- [ ] Add versioned SQLite schema, WAL mode, transactional scan batches, and migrations.
-- [ ] Implement USN Journal checkpoints and full-rescan recovery for gaps or journal changes.
-- [ ] Integrate one-time Pro licensing through `Windows.Services.Store`.
-- [ ] Gate cache, media composition badges, duplicate insights, and custom scaling curves to Pro.
-- [ ] Validate Free-mode fallback when Store or cache services are unavailable.
+- [x] Add versioned SQLite schema, WAL mode, transactional scan batches, and migrations.
+- [x] Implement USN Journal checkpoints and full-rescan recovery for gaps or journal changes.
+- [x] Integrate one-time Pro licensing through `Windows.Services.Store`.
+- [x] Gate cache, media composition badges, and custom scaling curves to Pro.
+- [x] Preserve Free-mode navigation and live-scan fallback when Store, USN, or cache services are unavailable.
+- [ ] Implement Pro duplicate insights; this remains a separate planned capability.

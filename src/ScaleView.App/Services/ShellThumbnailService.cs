@@ -1,8 +1,10 @@
 using System.Collections.Generic;
-using System.Runtime.InteropServices;
+using System.Diagnostics;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Media.Imaging;
 using ScaleView.Core.Interop;
+using Windows.Graphics.Imaging;
+using Windows.Security.Cryptography;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace ScaleView.App.Services;
 
@@ -21,7 +23,7 @@ public sealed partial class ShellThumbnailService : IDisposable
 		_dispatcherQueue = dispatcherQueue ?? throw new ArgumentNullException(nameof(dispatcherQueue));
 	}
 
-	public async Task<WriteableBitmap?> GetThumbnailAsync(string path, CancellationToken cancellationToken = default)
+	public async Task<SoftwareBitmapSource?> GetThumbnailAsync(string path, CancellationToken cancellationToken = default)
 	{
 		ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
 		ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -43,6 +45,7 @@ public sealed partial class ShellThumbnailService : IDisposable
 			var pixelData = await Task.Run(() => ExtractPixels(normalizedPath, cancellationToken), cancellationToken).ConfigureAwait(false);
 			if (pixelData is null)
 			{
+				Debug.WriteLine($"Shell thumbnail extraction returned no image for '{normalizedPath}'.");
 				return null;
 			}
 
@@ -50,6 +53,7 @@ public sealed partial class ShellThumbnailService : IDisposable
 			var bitmap = await CreateBitmapOnUiThreadAsync(pixelData, cancellationToken).ConfigureAwait(false);
 			cancellationToken.ThrowIfCancellationRequested();
 			AddToCache(normalizedPath, bitmap);
+			Debug.WriteLine($"Thumbnail bitmap created and cached for '{normalizedPath}' ({pixelData.Width}x{pixelData.Height}).");
 			return bitmap;
 		}
 		finally
@@ -74,23 +78,25 @@ public sealed partial class ShellThumbnailService : IDisposable
 	private static PixelData? ExtractPixels(string path, CancellationToken cancellationToken)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
-
-		// Directories don't have thumbnails; skip them gracefully
-		if (Directory.Exists(path))
-		{
-			return null;
-		}
-
-		var bitmap = NativeShellInterop.ExtractThumbnail(path, 256);
-		if (bitmap == IntPtr.Zero)
-		{
-			return null;
-		}
+		var bitmap = IntPtr.Zero;
 
 		try
 		{
+			var extraction = NativeShellInterop.ExtractThumbnailWithResult(path, 256);
+			bitmap = extraction.Bitmap;
+			Debug.WriteLine($"sv_extract_thumbnail('{path}') returned SV_RESULT={extraction.Result}, HBITMAP=0x{bitmap.ToInt64():X}.");
+			if (extraction.Result != 0)
+			{
+				throw new InvalidOperationException($"sv_extract_thumbnail returned SV_RESULT {extraction.Result} for '{path}'.");
+			}
+			if (bitmap == IntPtr.Zero)
+			{
+				throw new InvalidOperationException($"sv_extract_thumbnail returned SV_OK without an HBITMAP for '{path}'.");
+			}
+
 			cancellationToken.ThrowIfCancellationRequested();
 			var pixels = NativeShellInterop.ReadBitmapPixels(bitmap, out var width, out var height);
+			Debug.WriteLine($"Read shell thumbnail pixels for '{path}': {width}x{height}, {pixels.Length} bytes.");
 			if (width <= 0 || height <= 0 || pixels.Length != checked(width * height * 4))
 			{
 				throw new InvalidOperationException($"The shell returned invalid BGRA pixel data for '{path}'.");
@@ -113,21 +119,28 @@ public sealed partial class ShellThumbnailService : IDisposable
 			cancellationToken.ThrowIfCancellationRequested();
 			return new PixelData(width, height, pixels);
 		}
+		catch (Exception exception)
+		{
+			Debug.WriteLine($"Shell thumbnail extraction failed for '{path}': {exception}");
+			throw;
+		}
 		finally
 		{
 			NativeShellInterop.FreeBitmap(bitmap);
 		}
 	}
 
-	private async Task<WriteableBitmap> CreateBitmapOnUiThreadAsync(PixelData pixelData, CancellationToken cancellationToken)
+	internal async Task RunOnUiThreadAsync(Action action, CancellationToken cancellationToken)
 	{
+		ArgumentNullException.ThrowIfNull(action);
+		cancellationToken.ThrowIfCancellationRequested();
 		if (_dispatcherQueue.HasThreadAccess)
 		{
-			cancellationToken.ThrowIfCancellationRequested();
-			return CreateBitmap(pixelData);
+			action();
+			return;
 		}
 
-		var completion = new TaskCompletionSource<WriteableBitmap>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 		using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
 		if (!_dispatcherQueue.TryEnqueue(() =>
 		{
@@ -139,11 +152,51 @@ public sealed partial class ShellThumbnailService : IDisposable
 
 			try
 			{
-				completion.TrySetResult(CreateBitmap(pixelData));
+				action();
+				completion.TrySetResult();
 			}
 			catch (Exception exception)
 			{
 				completion.TrySetException(exception);
+			}
+		}))
+		{
+			throw new InvalidOperationException("The UI dispatcher is shutting down; the thumbnail cannot be applied.");
+		}
+
+		await completion.Task.ConfigureAwait(false);
+	}
+
+	private async Task<SoftwareBitmapSource> CreateBitmapOnUiThreadAsync(PixelData pixelData, CancellationToken cancellationToken)
+	{
+		if (_dispatcherQueue.HasThreadAccess)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			return await CreateBitmapAsync(pixelData);
+		}
+
+		var completion = new TaskCompletionSource<SoftwareBitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously);
+		using var registration = cancellationToken.Register(() => completion.TrySetCanceled(cancellationToken));
+		if (!_dispatcherQueue.TryEnqueue(() =>
+		{
+			if (cancellationToken.IsCancellationRequested)
+			{
+				completion.TrySetCanceled(cancellationToken);
+				return;
+			}
+
+			_ = CompleteBitmapCreationAsync();
+
+			async Task CompleteBitmapCreationAsync()
+			{
+				try
+				{
+					completion.TrySetResult(await CreateBitmapAsync(pixelData));
+				}
+				catch (Exception exception)
+				{
+					completion.TrySetException(exception);
+				}
 			}
 		}))
 		{
@@ -153,22 +206,26 @@ public sealed partial class ShellThumbnailService : IDisposable
 		return await completion.Task.ConfigureAwait(false);
 	}
 
-	private static WriteableBitmap CreateBitmap(PixelData pixelData)
+	private static async Task<SoftwareBitmapSource> CreateBitmapAsync(PixelData pixelData)
 	{
 		if (pixelData.Width <= 0 || pixelData.Height <= 0 || pixelData.Pixels.Length != checked(pixelData.Width * pixelData.Height * 4))
 		{
-			throw new InvalidOperationException("Cannot create a WriteableBitmap from invalid BGRA pixel data.");
+			throw new InvalidOperationException("Cannot create a SoftwareBitmap from invalid BGRA pixel data.");
 		}
 
-		var bitmap = new WriteableBitmap(pixelData.Width, pixelData.Height);
-		var buffer = (IBufferByteAccess)bitmap.PixelBuffer;
-		buffer.GetBuffer(out var destination);
-		Marshal.Copy(pixelData.Pixels, 0, destination, pixelData.Pixels.Length);
-		bitmap.Invalidate();
-		return bitmap;
+		var buffer = CryptographicBuffer.CreateFromByteArray(pixelData.Pixels);
+		using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(
+			buffer,
+			BitmapPixelFormat.Bgra8,
+			pixelData.Width,
+			pixelData.Height,
+			BitmapAlphaMode.Premultiplied);
+		var source = new SoftwareBitmapSource();
+		await source.SetBitmapAsync(bitmap);
+		return source;
 	}
 
-	private bool TryGetCached(string path, out WriteableBitmap bitmap)
+	private bool TryGetCached(string path, out SoftwareBitmapSource bitmap)
 	{
 		lock (_cacheLock)
 		{
@@ -185,7 +242,7 @@ public sealed partial class ShellThumbnailService : IDisposable
 		return false;
 	}
 
-	private void AddToCache(string path, WriteableBitmap bitmap)
+	private void AddToCache(string path, SoftwareBitmapSource bitmap)
 	{
 		lock (_cacheLock)
 		{
@@ -222,14 +279,6 @@ public sealed partial class ShellThumbnailService : IDisposable
 			: fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 	}
 
-	[ComImport]
-	[Guid("905A0FEF-BC53-11DF-8C49-001E4FC686DA")]
-	[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-	private interface IBufferByteAccess
-	{
-		void GetBuffer(out IntPtr buffer);
-	}
-
 	private sealed record PixelData(int Width, int Height, byte[] Pixels);
-	private sealed record CacheEntry(string Path, WriteableBitmap Bitmap);
+	private sealed record CacheEntry(string Path, SoftwareBitmapSource Bitmap);
 }
