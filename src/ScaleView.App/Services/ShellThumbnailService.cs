@@ -74,6 +74,13 @@ public sealed partial class ShellThumbnailService : IDisposable
 	private static PixelData? ExtractPixels(string path, CancellationToken cancellationToken)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
+
+		// Directories don't have thumbnails; skip them gracefully
+		if (Directory.Exists(path))
+		{
+			return null;
+		}
+
 		var bitmap = NativeShellInterop.ExtractThumbnail(path, 256);
 		if (bitmap == IntPtr.Zero)
 		{
@@ -84,6 +91,25 @@ public sealed partial class ShellThumbnailService : IDisposable
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			var pixels = NativeShellInterop.ReadBitmapPixels(bitmap, out var width, out var height);
+			if (width <= 0 || height <= 0 || pixels.Length != checked(width * height * 4))
+			{
+				throw new InvalidOperationException($"The shell returned invalid BGRA pixel data for '{path}'.");
+			}
+
+			var anyAlpha = false;
+			for (var index = 3; index < pixels.Length; index += 4)
+			{
+				anyAlpha |= pixels[index] != 0;
+			}
+
+			if (!anyAlpha)
+			{
+				for (var index = 3; index < pixels.Length; index += 4)
+				{
+					pixels[index] = byte.MaxValue;
+				}
+			}
+
 			cancellationToken.ThrowIfCancellationRequested();
 			return new PixelData(width, height, pixels);
 		}
@@ -129,6 +155,11 @@ public sealed partial class ShellThumbnailService : IDisposable
 
 	private static WriteableBitmap CreateBitmap(PixelData pixelData)
 	{
+		if (pixelData.Width <= 0 || pixelData.Height <= 0 || pixelData.Pixels.Length != checked(pixelData.Width * pixelData.Height * 4))
+		{
+			throw new InvalidOperationException("Cannot create a WriteableBitmap from invalid BGRA pixel data.");
+		}
+
 		var bitmap = new WriteableBitmap(pixelData.Width, pixelData.Height);
 		var buffer = (IBufferByteAccess)bitmap.PixelBuffer;
 		buffer.GetBuffer(out var destination);

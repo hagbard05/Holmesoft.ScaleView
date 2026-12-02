@@ -6,6 +6,8 @@
 #include <shobjidl.h>
 #include <commctrl.h>
 #include <memory>
+#include <string>
+#include <thread>
 #include <type_traits>
 #include <wrl/client.h>
 
@@ -120,19 +122,235 @@ namespace
 			}
 		}
 	};
+
+	class OleApartment final
+	{
+	public:
+		OleApartment() noexcept
+			: _result(OleInitialize(nullptr)),
+			  _ownsInitialization(SUCCEEDED(_result))
+		{
+		}
+
+		~OleApartment() noexcept
+		{
+			if (_ownsInitialization)
+			{
+				OleUninitialize();
+			}
+		}
+
+		[[nodiscard]] HRESULT Result() const noexcept { return _result; }
+		[[nodiscard]] bool IsUsable() const noexcept { return SUCCEEDED(_result); }
+
+	private:
+		HRESULT _result;
+		bool _ownsInitialization;
+	};
+
+	struct BitmapDestroyer
+	{
+		void operator()(HBITMAP bitmap) const noexcept
+		{
+			if (bitmap != nullptr)
+			{
+				DeleteObject(bitmap);
+			}
+		}
+	};
+
+	class ScreenDeviceContext final
+	{
+	public:
+		ScreenDeviceContext() noexcept : _handle(GetDC(nullptr)) {}
+		~ScreenDeviceContext() noexcept
+		{
+			if (_handle != nullptr)
+			{
+				ReleaseDC(nullptr, _handle);
+			}
+		}
+		[[nodiscard]] HDC Get() const noexcept { return _handle; }
+
+	private:
+		HDC _handle;
+	};
+
+	HBITMAP CreateTopDownBgraBitmap(HBITMAP source) noexcept
+	{
+		BITMAP sourceInfo{};
+		if (GetObjectW(source, sizeof(sourceInfo), &sourceInfo) != sizeof(sourceInfo) ||
+			sourceInfo.bmWidth <= 0 || sourceInfo.bmHeight <= 0)
+		{
+			return nullptr;
+		}
+
+		BITMAPINFO bitmapInfo{};
+		bitmapInfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+		bitmapInfo.bmiHeader.biWidth = sourceInfo.bmWidth;
+		bitmapInfo.bmiHeader.biHeight = -sourceInfo.bmHeight;
+		bitmapInfo.bmiHeader.biPlanes = 1;
+		bitmapInfo.bmiHeader.biBitCount = 32;
+		bitmapInfo.bmiHeader.biCompression = BI_RGB;
+
+		void* pixelData = nullptr;
+		HBITMAP dib = CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixelData, nullptr, 0);
+		if (dib == nullptr || pixelData == nullptr)
+		{
+			if (dib != nullptr)
+			{
+				DeleteObject(dib);
+			}
+			return nullptr;
+		}
+
+		std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDestroyer> dibOwner(dib);
+		ScreenDeviceContext deviceContext;
+		if (deviceContext.Get() == nullptr || GetDIBits(deviceContext.Get(), source, 0,
+			static_cast<UINT>(sourceInfo.bmHeight), pixelData, &bitmapInfo, DIB_RGB_COLORS) != sourceInfo.bmHeight)
+		{
+			return nullptr;
+		}
+
+		const auto pixelCount = static_cast<size_t>(sourceInfo.bmWidth) * static_cast<size_t>(sourceInfo.bmHeight);
+		auto* pixels = static_cast<uint32_t*>(pixelData);
+		bool hasAlpha = false;
+		for (size_t index = 0; index < pixelCount; ++index)
+		{
+			hasAlpha |= (pixels[index] & 0xFF000000u) != 0;
+		}
+		if (!hasAlpha)
+		{
+			for (size_t index = 0; index < pixelCount; ++index)
+			{
+				pixels[index] |= 0xFF000000u;
+			}
+		}
+		else
+		{
+			bool requiresPremultiplication = false;
+			for (size_t index = 0; index < pixelCount; ++index)
+			{
+				const uint32_t alpha = pixels[index] >> 24;
+				const uint32_t color = pixels[index] & 0x00FFFFFFu;
+				const uint32_t blue = color & 0xFFu;
+				const uint32_t green = (color >> 8) & 0xFFu;
+				const uint32_t red = (color >> 16) & 0xFFu;
+				requiresPremultiplication |= blue > alpha || green > alpha || red > alpha;
+			}
+
+			if (requiresPremultiplication)
+			{
+				for (size_t index = 0; index < pixelCount; ++index)
+				{
+					const uint32_t alpha = pixels[index] >> 24;
+					const uint32_t blue = ((pixels[index] & 0xFFu) * alpha + 127u) / 255u;
+					const uint32_t green = (((pixels[index] >> 8) & 0xFFu) * alpha + 127u) / 255u;
+					const uint32_t red = (((pixels[index] >> 16) & 0xFFu) * alpha + 127u) / 255u;
+					pixels[index] = (alpha << 24) | (red << 16) | (green << 8) | blue;
+				}
+			}
+		}
+
+		return dibOwner.release();
+	}
+
+	SV_RESULT ShowShellContextMenuOnSta(HWND applicationOwner, const wchar_t* itemPath, int32_t screenX, int32_t screenY) noexcept
+	{
+		try
+		{
+			OleApartment apartment;
+			if (!apartment.IsUsable())
+			{
+				return MapShellError(apartment.Result());
+			}
+
+			Microsoft::WRL::ComPtr<IShellItem> shellItem;
+			HRESULT result = SHCreateItemFromParsingName(itemPath, nullptr, IID_PPV_ARGS(&shellItem));
+			if (FAILED(result))
+			{
+				return MapShellError(result);
+			}
+
+			Microsoft::WRL::ComPtr<IContextMenu> contextMenu;
+			result = shellItem->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&contextMenu));
+			if (FAILED(result))
+			{
+				return MapShellError(result);
+			}
+
+			Microsoft::WRL::ComPtr<IContextMenu2> contextMenu2;
+			Microsoft::WRL::ComPtr<IContextMenu3> contextMenu3;
+			static_cast<void>(contextMenu.As(&contextMenu2));
+			static_cast<void>(contextMenu.As(&contextMenu3));
+
+			HWND menuWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+				nullptr, GetModuleHandleW(nullptr), nullptr);
+			if (menuWindow == nullptr)
+			{
+				return SV_E_FAIL;
+			}
+			struct MenuWindowDestroyer
+			{
+				void operator()(std::remove_pointer_t<HWND>* window) const noexcept
+				{
+					if (window != nullptr)
+					{
+						DestroyWindow(window);
+					}
+				}
+			};
+			std::unique_ptr<std::remove_pointer_t<HWND>, MenuWindowDestroyer> menuWindowOwner(menuWindow);
+
+			ContextMenuWindowState windowState{ contextMenu2.Get(), contextMenu3.Get() };
+			const auto subclassId = reinterpret_cast<UINT_PTR>(&windowState);
+			if (SetWindowSubclass(menuWindow, ContextMenuWindowProc, subclassId, reinterpret_cast<DWORD_PTR>(&windowState)) == FALSE)
+			{
+				return SV_E_FAIL;
+			}
+			WindowSubclassCleanup subclassCleanup{ menuWindow, subclassId };
+
+			std::unique_ptr<std::remove_pointer_t<HMENU>, MenuDestroyer> menu(CreatePopupMenu());
+			if (!menu)
+			{
+				return SV_E_FAIL;
+			}
+			result = contextMenu->QueryContextMenu(menu.get(), 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
+			if (FAILED(result))
+			{
+				return MapShellError(result);
+			}
+
+			const UINT commandId = TrackPopupMenuEx(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON,
+				screenX, screenY, menuWindow, nullptr);
+			if (commandId < 1)
+			{
+				return SV_OK;
+			}
+
+			CMINVOKECOMMANDINFOEX invokeInfo{};
+			invokeInfo.cbSize = sizeof(invokeInfo);
+			invokeInfo.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
+			invokeInfo.hwnd = applicationOwner;
+			invokeInfo.lpVerb = MAKEINTRESOURCEA(commandId - 1);
+			invokeInfo.lpVerbW = MAKEINTRESOURCEW(commandId - 1);
+			invokeInfo.nShow = SW_SHOWNORMAL;
+			invokeInfo.ptInvoke = POINT{ screenX, screenY };
+			result = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&invokeInfo));
+			return SUCCEEDED(result) ? SV_OK : MapShellError(result);
+		}
+		catch (...)
+		{
+			return SV_E_FAIL;
+		}
+	}
 }
 
-SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** outHBitmap) noexcept
+SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, void** outHBitmap) noexcept
 {
 	try
 	{
-		if (itemPath == nullptr || itemPath[0] == L'\0' || sizePx <= 0 || outHBitmap == nullptr)
-		{
-			return SV_E_INVALID_ARG;
-		}
-
-		*outHBitmap = nullptr;
-		ComApartment apartment(COINIT_MULTITHREADED);
+		OleApartment apartment;
 		if (!apartment.IsUsable())
 		{
 			return MapShellError(apartment.Result());
@@ -148,7 +366,7 @@ SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** 
 		HBITMAP bitmap = nullptr;
 		const SIZE requestedSize{ sizePx, sizePx };
 		result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &bitmap);
-		if (FAILED(result))
+		if (FAILED(result) || bitmap == nullptr)
 		{
 			if (bitmap != nullptr)
 			{
@@ -156,6 +374,15 @@ SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** 
 				bitmap = nullptr;
 			}
 			result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK, &bitmap);
+		}
+		if (FAILED(result) || bitmap == nullptr)
+		{
+			if (bitmap != nullptr)
+			{
+				DeleteObject(bitmap);
+				bitmap = nullptr;
+			}
+			result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY, &bitmap);
 		}
 		if (FAILED(result))
 		{
@@ -166,8 +393,40 @@ SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** 
 			return SV_E_FAIL;
 		}
 
-		*outHBitmap = bitmap;
+		std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDestroyer> shellBitmap(bitmap);
+		std::unique_ptr<std::remove_pointer_t<HBITMAP>, BitmapDestroyer> bgraBitmap(CreateTopDownBgraBitmap(bitmap));
+		if (!bgraBitmap)
+		{
+			return SV_E_FAIL;
+		}
+
+		*outHBitmap = bgraBitmap.release();
 		return SV_OK;
+	}
+	catch (...)
+	{
+		return SV_E_FAIL;
+	}
+}
+
+SV_RESULT ExtractShellThumbnail(const wchar_t* itemPath, int32_t sizePx, void** outHBitmap) noexcept
+{
+	try
+	{
+		if (itemPath == nullptr || itemPath[0] == L'\0' || sizePx <= 0 || outHBitmap == nullptr)
+		{
+			return SV_E_INVALID_ARG;
+		}
+
+		*outHBitmap = nullptr;
+		const std::wstring path(itemPath);
+		SV_RESULT result = SV_E_FAIL;
+		std::jthread thumbnailThread([&result, &bitmap = *outHBitmap, path, sizePx]() noexcept
+		{
+			result = ExtractShellThumbnailOnSta(path.c_str(), sizePx, &bitmap);
+		});
+		thumbnailThread.join();
+		return result;
 	}
 	catch (...)
 	{
@@ -199,74 +458,14 @@ SV_RESULT ShowShellContextMenu(void* ownerHwnd, const wchar_t* itemPath, int32_t
 			return SV_E_INVALID_ARG;
 		}
 
-		ComApartment apartment(COINIT_APARTMENTTHREADED);
-		if (!apartment.IsUsable())
+		const std::wstring path(itemPath);
+		SV_RESULT result = SV_E_FAIL;
+		std::jthread menuThread([&result, owner = static_cast<HWND>(ownerHwnd), path, screenX, screenY]() noexcept
 		{
-			return MapShellError(apartment.Result());
-		}
-
-		Microsoft::WRL::ComPtr<IShellItem> shellItem;
-		HRESULT result = SHCreateItemFromParsingName(itemPath, nullptr, IID_PPV_ARGS(&shellItem));
-		if (FAILED(result))
-		{
-			return MapShellError(result);
-		}
-
-		Microsoft::WRL::ComPtr<IContextMenu> contextMenu;
-		result = shellItem->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&contextMenu));
-		if (FAILED(result))
-		{
-			return MapShellError(result);
-		}
-
-		Microsoft::WRL::ComPtr<IContextMenu2> contextMenu2;
-		Microsoft::WRL::ComPtr<IContextMenu3> contextMenu3;
-		static_cast<void>(contextMenu.As(&contextMenu2));
-		static_cast<void>(contextMenu.As(&contextMenu3));
-
-		const auto window = static_cast<HWND>(ownerHwnd);
-		ContextMenuWindowState windowState{ contextMenu2.Get(), contextMenu3.Get() };
-		const auto subclassId = reinterpret_cast<UINT_PTR>(&windowState);
-		if (SetWindowSubclass(window, ContextMenuWindowProc, subclassId, reinterpret_cast<DWORD_PTR>(&windowState)) == FALSE)
-		{
-			return SV_E_FAIL;
-		}
-		WindowSubclassCleanup subclassCleanup{ window, subclassId };
-
-		std::unique_ptr<std::remove_pointer_t<HMENU>, MenuDestroyer> menu(CreatePopupMenu());
-		if (!menu)
-		{
-			return SV_E_FAIL;
-		}
-
-		result = contextMenu->QueryContextMenu(menu.get(), 0, 1, 0x7FFF, CMF_NORMAL | CMF_EXPLORE);
-		if (FAILED(result))
-		{
-			return MapShellError(result);
-		}
-
-		const UINT commandId = TrackPopupMenuEx(
-			menu.get(),
-			TPM_RETURNCMD | TPM_RIGHTBUTTON,
-			screenX,
-			screenY,
-			static_cast<HWND>(ownerHwnd),
-			nullptr);
-		if (commandId < 1)
-		{
-			return SV_OK;
-		}
-
-		CMINVOKECOMMANDINFOEX invokeInfo{};
-		invokeInfo.cbSize = sizeof(invokeInfo);
-		invokeInfo.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
-		invokeInfo.hwnd = static_cast<HWND>(ownerHwnd);
-		invokeInfo.lpVerb = MAKEINTRESOURCEA(commandId - 1);
-		invokeInfo.lpVerbW = MAKEINTRESOURCEW(commandId - 1);
-		invokeInfo.nShow = SW_SHOWNORMAL;
-		invokeInfo.ptInvoke = POINT{ screenX, screenY };
-		result = contextMenu->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&invokeInfo));
-		return SUCCEEDED(result) ? SV_OK : MapShellError(result);
+			result = ShowShellContextMenuOnSta(owner, path.c_str(), screenX, screenY);
+		});
+		menuThread.join();
+		return result;
 	}
 	catch (...)
 	{

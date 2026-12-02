@@ -52,11 +52,15 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		{
 			if (SetProperty(ref _thumbnail, value))
 			{
+				OnPropertyChanged(nameof(HasThumbnail));
+				OnPropertyChanged(nameof(ShowFallbackGlyph));
 				OnPropertyChanged(nameof(ThumbnailOpacity));
 			}
 		}
 	}
-	public double ThumbnailOpacity => Thumbnail is null ? 0 : 1;
+	public bool HasThumbnail => Thumbnail is not null;
+	public bool ShowFallbackGlyph => !HasThumbnail;
+	public double ThumbnailOpacity => HasThumbnail ? 1 : 0;
 
 	private ImageSource? _thumbnail;
 	private bool _usePhysicalSizeOnDisk = true;

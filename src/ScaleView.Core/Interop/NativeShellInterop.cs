@@ -6,12 +6,11 @@ public static class NativeShellInterop
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(itemPath);
 		var result = NativeBridge.sv_extract_thumbnail(itemPath, sizePx, out var bitmap);
-		if (result == NativeResult.NotSupported)
+		if (result != NativeResult.Success)
 		{
+			// Return IntPtr.Zero for any failure, letting the caller handle it gracefully
 			return IntPtr.Zero;
 		}
-
-		EnsureSuccess(result, "Native shell thumbnail extraction");
 		if (bitmap == IntPtr.Zero)
 		{
 			throw new InvalidOperationException("Native shell thumbnail extraction succeeded without returning a bitmap.");
