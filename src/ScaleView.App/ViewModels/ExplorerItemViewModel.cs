@@ -84,7 +84,11 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		ArgumentNullException.ThrowIfNull(thumbnailService);
 		cancellationToken.ThrowIfCancellationRequested();
 		var thumbnail = await thumbnailService.GetThumbnailAsync(FullPath, cancellationToken);
-		cancellationToken.ThrowIfCancellationRequested();
+		if (cancellationToken.IsCancellationRequested)
+		{
+			return;
+		}
+
 		if (thumbnail is not null)
 		{
 			await thumbnailService.RunOnUiThreadAsync(() =>

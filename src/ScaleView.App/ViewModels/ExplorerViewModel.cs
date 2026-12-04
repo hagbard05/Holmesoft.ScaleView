@@ -159,10 +159,27 @@ public sealed partial class ExplorerViewModel : ObservableObject
 			return;
 		}
 
-		var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(item.FullPath);
-		if (!await Windows.System.Launcher.LaunchFileAsync(file))
+		var launchPath = NormalizeItemPath(item.FullPath);
+		try
 		{
-			Process.Start(new ProcessStartInfo(item.FullPath) { UseShellExecute = true });
+			var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(launchPath);
+			if (await Windows.System.Launcher.LaunchFileAsync(file))
+			{
+				return;
+			}
+		}
+		catch (Exception exception) when (exception is not OperationCanceledException)
+		{
+			Debug.WriteLine($"WinRT could not launch '{launchPath}'; trying the Windows shell: {exception}");
+		}
+
+		try
+		{
+			Process.Start(new ProcessStartInfo(launchPath) { UseShellExecute = true });
+		}
+		catch (Exception exception)
+		{
+			ErrorMessage = $"Unable to open '{item.Name}': {exception.Message}";
 		}
 	}
 

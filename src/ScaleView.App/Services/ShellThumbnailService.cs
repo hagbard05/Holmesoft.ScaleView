@@ -94,7 +94,11 @@ public sealed partial class ShellThumbnailService : IDisposable
 				throw new InvalidOperationException($"sv_extract_thumbnail returned SV_OK without an HBITMAP for '{path}'.");
 			}
 
-			cancellationToken.ThrowIfCancellationRequested();
+			if (cancellationToken.IsCancellationRequested)
+			{
+				return null;
+			}
+
 			var pixels = NativeShellInterop.ReadBitmapPixels(bitmap, out var width, out var height);
 			Debug.WriteLine($"Read shell thumbnail pixels for '{path}': {width}x{height}, {pixels.Length} bytes.");
 			if (width <= 0 || height <= 0 || pixels.Length != checked(width * height * 4))
@@ -116,8 +120,16 @@ public sealed partial class ShellThumbnailService : IDisposable
 				}
 			}
 
-			cancellationToken.ThrowIfCancellationRequested();
+			if (cancellationToken.IsCancellationRequested)
+			{
+				return null;
+			}
+
 			return new PixelData(width, height, pixels);
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+			return null;
 		}
 		catch (Exception exception)
 		{
@@ -214,13 +226,14 @@ public sealed partial class ShellThumbnailService : IDisposable
 		}
 
 		var buffer = CryptographicBuffer.CreateFromByteArray(pixelData.Pixels);
-		using var bitmap = SoftwareBitmap.CreateCopyFromBuffer(
+		var bitmap = SoftwareBitmap.CreateCopyFromBuffer(
 			buffer,
 			BitmapPixelFormat.Bgra8,
 			pixelData.Width,
 			pixelData.Height,
 			BitmapAlphaMode.Premultiplied);
 		var source = new SoftwareBitmapSource();
+		// WinUI can lock the bitmap later on its render worker, after this method returns.
 		await source.SetBitmapAsync(bitmap);
 		return source;
 	}
