@@ -48,6 +48,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 	public ObservableCollection<ExplorerItemViewModel> Items { get; } = [];
 	public ObservableCollection<BreadcrumbSegment> BreadcrumbSegments { get; } = [];
+	public event EventHandler? ItemSizesChanged;
 	public string SortModeLabel => SortBySize ? "Sort: Size" : "Sort: Name";
 	public string SizeModeLabel => UsePhysicalSizeOnDisk ? "Physical size" : "Logical size";
 	public bool IsProUnlocked => _licenseService.IsProUnlocked;
@@ -463,10 +464,21 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		var sizes = Items.Select(item => item.GetSize(UsePhysicalSizeOnDisk)).ToArray();
 		var minimum = sizes.Min();
 		var maximum = sizes.Max();
+		var sizesChanged = false;
 		foreach (var item in Items)
 		{
 			var curve = IsProUnlocked ? ScalingCurve : IconScalingCurve.Standard;
-			item.ScaledSizePx = IconScaleCalculator.Calculate(item.GetSize(UsePhysicalSizeOnDisk), minimum, maximum, curve);
+			var scaledSize = IconScaleCalculator.Calculate(item.GetSize(UsePhysicalSizeOnDisk), minimum, maximum, curve);
+			if (item.ScaledSizePx != scaledSize)
+			{
+				item.ScaledSizePx = scaledSize;
+				sizesChanged = true;
+			}
+		}
+
+		if (sizesChanged)
+		{
+			ItemSizesChanged?.Invoke(this, EventArgs.Empty);
 		}
 	}
 

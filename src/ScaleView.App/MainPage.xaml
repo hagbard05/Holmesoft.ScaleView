@@ -16,15 +16,15 @@
         <controls:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <DataTemplate x:Key="ExplorerItemTemplate" x:DataType="viewModels:ExplorerItemViewModel">
             <Grid Background="Transparent" IsRightTapEnabled="True" RightTapped="OnItemRightTapped">
-                <Button Padding="0" Background="Transparent" BorderThickness="0" Click="ItemButton_Click"
-                        Width="{x:Bind CardWidth}" AutomationProperties.Name="{x:Bind Name}"
+                <Button Padding="0" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Top" Click="ItemButton_Click"
+                        Width="{x:Bind CardWidth, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name}"
                         ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
-                    <StackPanel Width="{x:Bind CardWidth}" Spacing="4">
-                        <Grid Width="{x:Bind ScaledSizePx}" Height="{x:Bind ScaledSizePx}" HorizontalAlignment="Center">
-                            <FontIcon Glyph="{x:Bind Glyph}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx}"
+                    <StackPanel Width="{x:Bind CardWidth, Mode=OneWay}" Spacing="4">
+                        <Grid Width="{x:Bind ScaledSizePx, Mode=OneWay}" Height="{x:Bind ScaledSizePx, Mode=OneWay}" HorizontalAlignment="Center">
+                            <FontIcon Glyph="{x:Bind Glyph}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx, Mode=OneWay}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center"
                                       Visibility="{x:Bind ShowFallbackGlyph, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}" />
-                            <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Width="{x:Bind ScaledSizePx}" Height="{x:Bind ScaledSizePx}"
+                            <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Width="{x:Bind ScaledSizePx, Mode=OneWay}" Height="{x:Bind ScaledSizePx, Mode=OneWay}"
                                    Stretch="Uniform" Opacity="{x:Bind ThumbnailOpacity, Mode=OneWay}"
                                    Visibility="{x:Bind HasThumbnail, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}" />
                             <Border Width="24" Height="24" CornerRadius="12" Background="{ThemeResource SystemAccentColor}"
@@ -113,7 +113,7 @@
             <ItemsRepeater x:Name="ExplorerItemsRepeater" ItemsSource="{x:Bind ViewModel.Items}" ItemTemplate="{StaticResource ExplorerItemTemplate}"
                            ElementPrepared="ExplorerItemsRepeater_ElementPrepared" ElementClearing="ExplorerItemsRepeater_ElementClearing">
                 <ItemsRepeater.Layout>
-                    <controls:ProportionalWrapLayout HorizontalSpacing="12" VerticalSpacing="12" LabelHeight="48" />
+                    <controls:ProportionalWrapLayout HorizontalSpacing="12" VerticalSpacing="12" LabelHeight="64" />
                 </ItemsRepeater.Layout>
             </ItemsRepeater>
         </ScrollViewer>

@@ -28,6 +28,7 @@ public sealed partial class MainPage : Page
 		_storageCache = new StorageCacheService();
 		_licenseService = new LicenseService();
 		ViewModel = new ExplorerViewModel(new DirectoryScannerService(), DispatcherQueue, _storageCache, _licenseService);
+		ViewModel.ItemSizesChanged += ViewModel_ItemSizesChanged;
 		DataContext = ViewModel;
 		ViewModel.Items.CollectionChanged += Items_CollectionChanged;
 		Unloaded += Page_Unloaded;
@@ -35,6 +36,11 @@ public sealed partial class MainPage : Page
 	}
 
 	public ExplorerViewModel ViewModel { get; }
+
+	private void ViewModel_ItemSizesChanged(object? sender, EventArgs args)
+	{
+		ExplorerItemsRepeater.InvalidateMeasure();
+	}
 
 	private async void Page_Loaded(object sender, RoutedEventArgs args)
 	{
