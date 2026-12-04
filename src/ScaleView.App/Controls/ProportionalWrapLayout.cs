@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using System.Collections.Specialized;
 using Windows.Foundation;
 using ScaleView.App.ViewModels;
 
@@ -39,6 +40,27 @@ public sealed class ProportionalWrapLayout : VirtualizingLayout
 	{
 		get => (double)GetValue(LabelHeightProperty);
 		set => SetValue(LabelHeightProperty, value);
+	}
+
+	protected override void OnItemsChangedCore(
+		VirtualizingLayoutContext context,
+		object source,
+		NotifyCollectionChangedEventArgs args)
+	{
+		var isAppend = args.Action == NotifyCollectionChangedAction.Add &&
+			args.NewStartingIndex >= _bounds.Count;
+		if (!isAppend)
+		{
+			foreach (var element in _realizedElements.Values.Distinct())
+			{
+				context.RecycleElement(element);
+			}
+
+			_realizedElements.Clear();
+			_bounds.Clear();
+		}
+
+		InvalidateMeasure();
 	}
 
 	protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)

@@ -414,14 +414,16 @@ public sealed class StorageCacheService
 	private async Task<string?> GetMediaCompositionAsync(SqliteConnection connection, string directoryPath, CancellationToken cancellationToken)
 	{
 		var prefix = EnsureTrailingSeparator(directoryPath);
+		var upperBound = prefix[..^1] + (char)(prefix[^1] + 1);
 		await using var command = connection.CreateCommand();
 		command.CommandText = """
 			SELECT MediaCategory, SUM(LogicalSize), COUNT(*)
 			FROM CachedNodes
-			WHERE IsDirectory = 0 AND substr(FullPath, 1, length($prefix)) = $prefix
+			WHERE IsDirectory = 0 AND FullPath >= $prefix AND FullPath < $upperBound
 			GROUP BY MediaCategory;
 			""";
 		command.Parameters.AddWithValue("$prefix", prefix);
+		command.Parameters.AddWithValue("$upperBound", upperBound);
 		var totals = new Dictionary<string, (long Bytes, long Count)>(StringComparer.OrdinalIgnoreCase);
 		await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 		while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))

@@ -395,44 +395,87 @@ SV_RESULT ExtractShellThumbnailOnSta(const wchar_t* itemPath, int32_t sizePx, vo
 			return MapShellError(apartment.Result());
 		}
 
-		Microsoft::WRL::ComPtr<IShellItemImageFactory> factory;
-		HRESULT result = SHCreateItemFromParsingName(itemPath, nullptr, IID_PPV_ARGS(&factory));
+		Microsoft::WRL::ComPtr<IShellItem> shellItem;
+		HRESULT result = SHCreateItemFromParsingName(itemPath, nullptr, IID_PPV_ARGS(&shellItem));
 		if (FAILED(result))
 		{
 			LogShellFailure(L"SHCreateItemFromParsingName(thumbnail)", result);
 			return MapShellError(result);
 		}
 
+		DWORD attributes = 0;
+		result = shellItem->GetAttributes(SFGAO_FOLDER, &attributes);
+		if (FAILED(result))
+		{
+			LogShellFailure(L"IShellItem::GetAttributes(thumbnail)", result);
+			return MapShellError(result);
+		}
+
+		Microsoft::WRL::ComPtr<IShellItemImageFactory> factory;
+		result = shellItem.As(&factory);
+		if (FAILED(result))
+		{
+			LogShellFailure(L"IShellItem::QueryInterface(IShellItemImageFactory)", result);
+			return MapShellError(result);
+		}
+
 		HBITMAP bitmap = nullptr;
 		const SIZE requestedSize{ sizePx, sizePx };
-		result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &bitmap);
-		if (FAILED(result) || bitmap == nullptr)
+		const bool isFolder = (attributes & SFGAO_FOLDER) != 0;
+		if (isFolder)
 		{
-			LogShellFailure(L"IShellItemImageFactory::GetImage(THUMBNAILONLY)", result);
-			if (bitmap != nullptr)
-			{
-				DeleteObject(bitmap);
-				bitmap = nullptr;
-			}
-			result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK, &bitmap);
-		}
-		if (FAILED(result) || bitmap == nullptr)
-		{
-			LogShellFailure(L"IShellItemImageFactory::GetImage(default)", result);
-			if (bitmap != nullptr)
-			{
-				DeleteObject(bitmap);
-				bitmap = nullptr;
-			}
 			result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY, &bitmap);
+			if (FAILED(result) || bitmap == nullptr)
+			{
+				LogShellFailure(L"IShellItemImageFactory::GetImage(folder ICONONLY)", FAILED(result) ? result : E_FAIL);
+				if (bitmap != nullptr)
+				{
+					DeleteObject(bitmap);
+					bitmap = nullptr;
+				}
+				result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK, &bitmap);
+			}
+		}
+		else
+		{
+			result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &bitmap);
+			if (FAILED(result) || bitmap == nullptr)
+			{
+				LogShellFailure(L"IShellItemImageFactory::GetImage(THUMBNAILONLY)", FAILED(result) ? result : E_FAIL);
+				if (bitmap != nullptr)
+				{
+					DeleteObject(bitmap);
+					bitmap = nullptr;
+				}
+				result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK, &bitmap);
+			}
+			if (FAILED(result) || bitmap == nullptr)
+			{
+				LogShellFailure(L"IShellItemImageFactory::GetImage(default)", FAILED(result) ? result : E_FAIL);
+				if (bitmap != nullptr)
+				{
+					DeleteObject(bitmap);
+					bitmap = nullptr;
+				}
+				result = factory->GetImage(requestedSize, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY, &bitmap);
+			}
 		}
 		if (FAILED(result))
 		{
-			LogShellFailure(L"IShellItemImageFactory::GetImage(ICONONLY)", result);
+			LogShellFailure(isFolder
+				? L"IShellItemImageFactory::GetImage(folder fallback)"
+				: L"IShellItemImageFactory::GetImage(ICONONLY)", result);
+			if (bitmap != nullptr)
+			{
+				DeleteObject(bitmap);
+			}
 			return MapShellError(result);
 		}
 		if (bitmap == nullptr)
 		{
+			LogShellFailure(isFolder
+				? L"IShellItemImageFactory::GetImage(folder fallback returned no image)"
+				: L"IShellItemImageFactory::GetImage(ICONONLY returned no image)", E_FAIL);
 			return SV_E_FAIL;
 		}
 

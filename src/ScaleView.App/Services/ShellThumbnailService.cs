@@ -87,7 +87,8 @@ public sealed partial class ShellThumbnailService : IDisposable
 			Debug.WriteLine($"sv_extract_thumbnail('{path}') returned SV_RESULT={extraction.Result}, HBITMAP=0x{bitmap.ToInt64():X}.");
 			if (extraction.Result != 0)
 			{
-				throw new InvalidOperationException($"sv_extract_thumbnail returned SV_RESULT {extraction.Result} for '{path}'.");
+				Debug.WriteLine($"Shell image extraction failed for '{path}'; the item will use its fallback glyph.");
+				return null;
 			}
 			if (bitmap == IntPtr.Zero)
 			{

@@ -37,7 +37,11 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		_scaleTimer = dispatcherQueue.CreateTimer();
 		_scaleTimer.Interval = TimeSpan.FromMilliseconds(150);
 		_scaleTimer.IsRepeating = false;
-		_scaleTimer.Tick += (_, _) => RecalculateIconSizes();
+		_scaleTimer.Tick += (_, _) =>
+		{
+			RecalculateIconSizes();
+			UpdateTotalSize();
+		};
 		CurrentPath = string.Empty;
 		SortBySize = true;
 		UsePhysicalSizeOnDisk = true;
@@ -46,7 +50,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		ErrorMessage = string.Empty;
 	}
 
-	public ObservableCollection<ExplorerItemViewModel> Items { get; } = [];
+	public ExplorerItemCollection Items { get; } = [];
 	public ObservableCollection<BreadcrumbSegment> BreadcrumbSegments { get; } = [];
 	public event EventHandler? ItemSizesChanged;
 	public string SortModeLabel => SortBySize ? "Sort: Size" : "Sort: Name";
@@ -310,6 +314,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		TotalDirectorySizeFormatted = "0 B";
 		ItemCountLabel = "0 items";
 		ScheduleScaleRecalculation();
+		var itemsFinalized = false;
 
 		try
 		{
@@ -353,8 +358,9 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				}
 			}
 
-			var scannedNodes = new Dictionary<string, FileSystemNode>(StringComparer.OrdinalIgnoreCase);
-			var scanCheckpoint = IsProUnlocked && TryGetDriveLetter(fullPath, out var scanDriveLetter)
+			var cacheScan = IsProUnlocked;
+			var scannedNodes = cacheScan ? new Dictionary<string, FileSystemNode>(StringComparer.OrdinalIgnoreCase) : null;
+			var scanCheckpoint = cacheScan && TryGetDriveLetter(fullPath, out var scanDriveLetter)
 				? await _storageCache.QueryVolumeCheckpointAsync(scanDriveLetter, cancellationToken)
 				: null;
 			var scanCompleted = false;
@@ -366,7 +372,11 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				}
 
 				var itemPath = NormalizeItemPath(node.FullPath);
-				scannedNodes[itemPath] = node;
+				if (scannedNodes is not null)
+				{
+					scannedNodes[itemPath] = node;
+				}
+
 				if (_itemsByPath.TryGetValue(itemPath, out var existing))
 				{
 					existing.UpdateNode(node);
@@ -380,13 +390,14 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				}
 
 				ItemCountLabel = $"{Items.Count:N0} items";
-				UpdateTotalSize();
-				SortItems();
 				ScheduleScaleRecalculation();
 			}
 			scanCompleted = !cancellationToken.IsCancellationRequested;
+			UpdateTotalSize();
+			SortItems();
+			itemsFinalized = true;
 
-			if (IsProUnlocked && scanCompleted)
+			if (IsProUnlocked && scanCompleted && scannedNodes is not null)
 			{
 				try
 				{
@@ -421,6 +432,13 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		{
 			if (ReferenceEquals(_scanCancellation, scanCancellation))
 			{
+				if (!itemsFinalized)
+				{
+					ItemCountLabel = $"{Items.Count:N0} items";
+					UpdateTotalSize();
+					SortItems();
+				}
+
 				IsScanning = false;
 				RecalculateIconSizes();
 				scanCancellation.Dispose();
@@ -551,13 +569,9 @@ public sealed partial class ExplorerViewModel : ObservableObject
 			? Items.OrderByDescending(item => item.GetSize(UsePhysicalSizeOnDisk)).ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToArray()
 			: Items.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
 
-		for (var index = 0; index < sorted.Length; index++)
+		if (!Items.SequenceEqual(sorted))
 		{
-			var currentIndex = Items.IndexOf(sorted[index]);
-			if (currentIndex != index)
-			{
-				Items.Move(currentIndex, index);
-			}
+			Items.ReplaceAll(sorted);
 		}
 	}
 

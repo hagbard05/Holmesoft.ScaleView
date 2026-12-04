@@ -17,11 +17,11 @@
         <DataTemplate x:Key="ExplorerItemTemplate" x:DataType="viewModels:ExplorerItemViewModel">
             <Grid Background="Transparent" IsRightTapEnabled="True" RightTapped="OnItemRightTapped">
                 <Button Padding="0" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Top" Click="ItemButton_Click"
-                        Width="{x:Bind CardWidth, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name}"
+                        Width="{x:Bind CardWidth, Mode=OneWay}" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
                         ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
                     <StackPanel Width="{x:Bind CardWidth, Mode=OneWay}" Spacing="4">
                         <Grid Width="{x:Bind ScaledSizePx, Mode=OneWay}" Height="{x:Bind ScaledSizePx, Mode=OneWay}" HorizontalAlignment="Center">
-                            <FontIcon Glyph="{x:Bind Glyph}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx, Mode=OneWay}"
+                            <FontIcon Glyph="{x:Bind Glyph, Mode=OneWay}" FontFamily="Segoe Fluent Icons" FontSize="{x:Bind ScaledSizePx, Mode=OneWay}"
                                       HorizontalAlignment="Center" VerticalAlignment="Center"
                                       Visibility="{x:Bind ShowFallbackGlyph, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}" />
                             <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Width="{x:Bind ScaledSizePx, Mode=OneWay}" Height="{x:Bind ScaledSizePx, Mode=OneWay}"
@@ -29,14 +29,14 @@
                                    Visibility="{x:Bind HasThumbnail, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}" />
                             <Border Width="24" Height="24" CornerRadius="12" Background="{ThemeResource SystemAccentColor}"
                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                                    Visibility="{x:Bind IsCloudPlaceholder, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    Visibility="{x:Bind IsCloudPlaceholder, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}">
                                 <FontIcon Glyph="&#xE753;" FontSize="13" Foreground="White" />
                             </Border>
                         </Grid>
-                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Center" />
+                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" MaxLines="1" HorizontalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                             <Border Background="{ThemeResource SystemControlBackgroundAltHighBrush}" CornerRadius="10" Padding="8,2">
-                                <TextBlock Text="{x:Bind FormattedSize}" FontWeight="SemiBold" />
+                                <TextBlock Text="{x:Bind FormattedSize, Mode=OneWay}" FontWeight="SemiBold" />
                             </Border>
                             <Border Background="{ThemeResource SystemControlBackgroundAltHighBrush}" CornerRadius="10" Padding="8,2"
                                     Visibility="{x:Bind HasMediaComposition, Converter={StaticResource BooleanToVisibilityConverter}, Mode=OneWay}">

@@ -57,7 +57,8 @@ public sealed class StorageCacheServiceTests
 		var nodes = new[]
 		{
 			new FileSystemNode(Path.Combine(folderPath, "movie.mp4"), "movie.mp4", 82, 82, false, false, 0),
-			new FileSystemNode(Path.Combine(folderPath, "photo.jpg"), "photo.jpg", 18, 18, false, false, 0)
+			new FileSystemNode(Path.Combine(folderPath, "photo.jpg"), "photo.jpg", 18, 18, false, false, 0),
+			new FileSystemNode(Path.Combine($"{folderPath}-sibling", "movie.mp4"), "movie.mp4", 1_000, 1_000, false, false, 0)
 		};
 
 		try

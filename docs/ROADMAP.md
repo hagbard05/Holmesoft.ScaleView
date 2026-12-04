@@ -25,7 +25,7 @@ This roadmap records the delivery sequence. Phases 1–5 are implemented and bui
 
 ## Phase 4: Native Shell Thumbnails & Context Menu
 
-- [x] Add bounded thumbnail extraction using `IShellItemImageFactory`, with thumbnail-to-icon fallback and a managed LRU cache.
+- [x] Add bounded file-thumbnail extraction and folder icon retrieval using `IShellItemImageFactory`, with shell-image fallback and a managed LRU cache.
 - [x] Invoke Windows shell verbs through native `IContextMenu` with RAII COM initialization and menu ownership.
 - [x] Handle stale selections and native HRESULT/status failures explicitly.
 

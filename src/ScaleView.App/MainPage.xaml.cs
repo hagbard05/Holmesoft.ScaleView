@@ -125,15 +125,15 @@ public sealed partial class MainPage : Page
 
 	private void Items_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs args)
 	{
-		if (args.NewItems is null)
+		if (args.Action != NotifyCollectionChangedAction.Add || args.NewItems is null || args.NewStartingIndex < 0)
 		{
 			return;
 		}
 
-		foreach (ExplorerItemViewModel item in args.NewItems)
+		for (var offset = 0; offset < args.NewItems.Count; offset++)
 		{
-			var index = ViewModel.Items.IndexOf(item);
-			if (index >= 0 && ExplorerItemsRepeater.TryGetElement(index) is { } element)
+			if (args.NewItems[offset] is ExplorerItemViewModel item &&
+				ExplorerItemsRepeater.TryGetElement(args.NewStartingIndex + offset) is { } element)
 			{
 				StartThumbnailLoad(element, item);
 			}
