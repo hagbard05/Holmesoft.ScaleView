@@ -178,7 +178,13 @@ namespace
 		if ((entry.flags & SV_FLAG_DIRECTORY) == 0)
 		{
 			entry.logicalSize = GetLogicalSize(findData);
-			return GetPhysicalSize(entry.fullPath, entry.flags, entry.physicalSizeOnDisk);
+			const SV_RESULT result = GetPhysicalSize(entry.fullPath, entry.flags, entry.physicalSizeOnDisk);
+			if (result == SV_E_ACCESS_DENIED)
+			{
+				entry.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN | SV_FLAG_SCAN_INCOMPLETE;
+				return SV_OK;
+			}
+			return result;
 		}
 		return SV_OK;
 	}
@@ -254,6 +260,10 @@ namespace
 				{
 					rootEntry.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
 				}
+				if ((child.flags & SV_FLAG_SCAN_INCOMPLETE) != 0)
+				{
+					rootEntry.flags |= SV_FLAG_SCAN_INCOMPLETE;
+				}
 
 				if ((child.flags & SV_FLAG_DIRECTORY) != 0)
 				{
@@ -273,6 +283,12 @@ namespace
 
 			if (result != SV_OK)
 			{
+				if (result == SV_E_ACCESS_DENIED)
+				{
+					rootEntry.flags |= SV_FLAG_SCAN_INCOMPLETE | SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
+					continue;
+				}
+
 				return result;
 			}
 		}

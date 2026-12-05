@@ -11,4 +11,5 @@ public sealed record FileSystemNode(
 {
 	public string FullPath => Path;
 	public bool IsPhysicalSizeKnown { get; init; } = true;
+	public bool IsScanComplete { get; init; } = true;
 }

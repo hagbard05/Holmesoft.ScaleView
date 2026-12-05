@@ -22,6 +22,7 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 	public bool IsDirectory => _node.IsDirectory;
 	public bool IsCloudPlaceholder => _node.IsCloudPlaceholder;
 	public bool IsPhysicalSizeKnown => _node.IsPhysicalSizeKnown;
+	public bool IsScanComplete => _node.IsScanComplete;
 	public ulong LogicalSize => _node.LogicalSize;
 	public ulong PhysicalSizeOnDisk => _node.PhysicalSizeOnDisk;
 	public ulong ChildCount => _node.ChildCount;
@@ -44,6 +45,7 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		Name,
 		$"Logical size: {LogicalSize.ToString("N0", CultureInfo.InvariantCulture)} bytes",
 		$"Physical size: {(IsPhysicalSizeKnown ? $"{PhysicalSizeOnDisk.ToString("N0", CultureInfo.InvariantCulture)} bytes" : "unknown")}",
+		$"Scan: {(IsScanComplete ? "complete" : "incomplete; some content could not be read")}",
 		FullPath);
 	public string ChildCountLabel => IsDirectory ? $"{ChildCount:N0} items" : string.Empty;
 	private string _mediaCompositionLabel = string.Empty;
@@ -107,6 +109,7 @@ public sealed class ExplorerItemViewModel : CommunityToolkit.Mvvm.ComponentModel
 		OnPropertyChanged(nameof(IsDirectory));
 		OnPropertyChanged(nameof(IsCloudPlaceholder));
 		OnPropertyChanged(nameof(IsPhysicalSizeKnown));
+		OnPropertyChanged(nameof(IsScanComplete));
 		OnPropertyChanged(nameof(LogicalSize));
 		OnPropertyChanged(nameof(TooltipText));
 		OnPropertyChanged(nameof(PhysicalSizeOnDisk));

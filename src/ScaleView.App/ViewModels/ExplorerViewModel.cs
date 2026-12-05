@@ -364,6 +364,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				? await _storageCache.QueryVolumeCheckpointAsync(scanDriveLetter, cancellationToken)
 				: null;
 			var scanCompleted = false;
+			var scanIncomplete = false;
 			await foreach (var node in _scanner.ScanDirectoryAsync(fullPath, recursive: true, cancellationToken))
 			{
 				if (cancellationToken.IsCancellationRequested)
@@ -372,6 +373,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				}
 
 				var itemPath = NormalizeItemPath(node.FullPath);
+				scanIncomplete |= !node.IsScanComplete;
 				if (scannedNodes is not null)
 				{
 					scannedNodes[itemPath] = node;
@@ -396,8 +398,12 @@ public sealed partial class ExplorerViewModel : ObservableObject
 			UpdateTotalSize();
 			SortItems();
 			itemsFinalized = true;
+			if (scanCompleted && scanIncomplete)
+			{
+				ErrorMessage = "Some content could not be read; folder sizes may be incomplete. An elevated run may provide broader access, but Windows can still protect some system data.";
+			}
 
-			if (IsProUnlocked && scanCompleted && scannedNodes is not null)
+			if (IsProUnlocked && scanCompleted && !scanIncomplete && scannedNodes is not null)
 			{
 				try
 				{

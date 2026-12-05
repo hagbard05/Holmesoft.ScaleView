@@ -41,7 +41,8 @@ internal enum NativeItemFlags : uint
 	System = 1u << 2,
 	CloudPlaceholder = 1u << 3,
 	ReparsePoint = 1u << 4,
-	PhysicalSizeUnknown = 1u << 5
+	PhysicalSizeUnknown = 1u << 5,
+	ScanIncomplete = 1u << 6
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -142,7 +142,8 @@ public sealed class DirectoryScannerService
 				(flags & NativeItemFlags.CloudPlaceholder) != 0,
 				entry->ChildCount)
 			{
-				IsPhysicalSizeKnown = (flags & NativeItemFlags.PhysicalSizeUnknown) == 0
+				IsPhysicalSizeKnown = (flags & NativeItemFlags.PhysicalSizeUnknown) == 0,
+				IsScanComplete = (flags & NativeItemFlags.ScanIncomplete) == 0
 			};
 
 			var write = state.Writer.WriteAsync(node, state.CancellationToken);

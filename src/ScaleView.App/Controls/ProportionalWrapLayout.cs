@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using System.Collections.Specialized;
 using Windows.Foundation;
@@ -8,9 +8,24 @@ namespace ScaleView.App.Controls;
 
 public sealed class ProportionalWrapLayout : VirtualizingLayout
 {
+	public ProportionalWrapLayout()
+	{
+	}
+
+
 	private readonly Dictionary<int, UIElement> _realizedElements = [];
 	private readonly Dictionary<int, Rect> _bounds = [];
 	private double _contentHeight;
+
+	protected override void InitializeForContextCore(VirtualizingLayoutContext virtualizingLayoutContext)
+	{
+		base.InitializeForContextCore(virtualizingLayoutContext);
+	}
+
+	protected override void UninitializeForContextCore(VirtualizingLayoutContext virtualizingLayoutContext)
+	{
+		base.UninitializeForContextCore(virtualizingLayoutContext);
+	}
 
 	public static readonly DependencyProperty HorizontalSpacingProperty = DependencyProperty.Register(
 		nameof(HorizontalSpacing), typeof(double), typeof(ProportionalWrapLayout),
@@ -155,3 +170,4 @@ public sealed class ProportionalWrapLayout : VirtualizingLayout
 		}
 	}
 }
+
