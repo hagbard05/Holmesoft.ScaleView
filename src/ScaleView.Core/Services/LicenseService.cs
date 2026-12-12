@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Windows.Services.Store;
 
 namespace ScaleView.Core.Services;
@@ -168,28 +166,6 @@ public sealed class LicenseService : ILicenseService
 		}
 	}
 
-	private static unsafe void InitializeWithWindow(StoreContext storeContext, IntPtr windowHandle)
-	{
-		var unknown = Marshal.GetIUnknownForObject(storeContext);
-		try
-		{
-			var interfaceId = new Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1");
-			var queryResult = Marshal.QueryInterface(unknown, ref interfaceId, out var initializeWithWindow);
-			Marshal.ThrowExceptionForHR(queryResult);
-			try
-			{
-				var vtable = *(IntPtr**)initializeWithWindow;
-				var initialize = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)vtable[3];
-				Marshal.ThrowExceptionForHR(initialize(initializeWithWindow, windowHandle));
-			}
-			finally
-			{
-				Marshal.Release(initializeWithWindow);
-			}
-		}
-		finally
-		{
-			Marshal.Release(unknown);
-		}
-	}
+	private static void InitializeWithWindow(StoreContext storeContext, IntPtr windowHandle) =>
+		WinRT.Interop.InitializeWithWindow.Initialize(storeContext, windowHandle);
 }

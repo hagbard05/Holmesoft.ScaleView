@@ -10,15 +10,15 @@
   IgnorableNamespaces="uap uap10 rescap systemai">
 
   <Identity
-    Name="6901e7a0-b166-44b0-b355-4a9e4c842f1c"
-    Publisher="CN=admin"
-    Version="1.0.0.0" />
+    Name="50816Holmes.LargeFolderandFileFinder"
+    Publisher="CN=C5BE1D97-9805-4162-AFFF-47A3D55A9CD1"
+    Version="1.0.5.0" />
 
-  <mp:PhoneIdentity PhoneProductId="6901e7a0-b166-44b0-b355-4a9e4c842f1c" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
+  <mp:PhoneIdentity PhoneProductId="1badc531-5478-4eaf-95f1-01fbc41e63bd" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
-    <DisplayName>ScaleView.App</DisplayName>
-    <PublisherDisplayName>admin</PublisherDisplayName>
+    <DisplayName>Large Folder and File Finder</DisplayName>
+    <PublisherDisplayName>Holmes</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <uap10:PackageIntegrity>
       <uap10:Content Enforcement="on"/>
@@ -39,7 +39,7 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="ScaleView.App"
+        DisplayName="Large Folder and File Finder"
         Description="ScaleView.App"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
