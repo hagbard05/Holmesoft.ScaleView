@@ -12,7 +12,7 @@
   <Identity
     Name="50816Holmes.LargeFolderandFileFinder"
     Publisher="CN=C5BE1D97-9805-4162-AFFF-47A3D55A9CD1"
-    Version="1.0.5.0" />
+    Version="1.0.6.0" />
 
   <mp:PhoneIdentity PhoneProductId="1badc531-5478-4eaf-95f1-01fbc41e63bd" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

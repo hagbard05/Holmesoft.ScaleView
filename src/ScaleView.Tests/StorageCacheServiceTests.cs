@@ -77,6 +77,7 @@ public sealed class StorageCacheServiceTests
 	public void DebugForceProRaisesLicenseChangedOnlyWhenTierChanges()
 	{
 		var license = new LicenseService("test-store-product");
+#if DEBUG
 		var changeCount = 0;
 		license.LicenseChanged += (_, _) => changeCount++;
 
@@ -91,6 +92,10 @@ public sealed class StorageCacheServiceTests
 		license.DebugForcePro = false;
 		Assert.False(license.IsProUnlocked);
 		Assert.Equal(2, changeCount);
+#else
+		Assert.Throws<InvalidOperationException>(() => license.DebugForcePro = true);
+		Assert.False(license.IsProUnlocked);
+#endif
 	}
 
 	private static string CreateTemporaryDatabasePath()

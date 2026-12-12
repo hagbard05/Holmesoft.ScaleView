@@ -16,7 +16,7 @@ public interface ILicenseService
 public sealed class LicenseService : ILicenseService
 {
 	private readonly string _proProductStoreId;
-	private StoreContext? _storeContext;
+	private IProStoreClient? _storeClient;
 	private bool _storeProUnlocked;
 	private bool _debugForcePro;
 	private string? _lastError;
@@ -24,6 +24,11 @@ public sealed class LicenseService : ILicenseService
 	public LicenseService(string? proProductStoreId = null)
 	{
 		_proProductStoreId = proProductStoreId ?? Environment.GetEnvironmentVariable("SCALEVIEW_PRO_STORE_ID") ?? string.Empty;
+	}
+
+	internal LicenseService(string proProductStoreId, IProStoreClient storeClient) : this(proProductStoreId)
+	{
+		_storeClient = storeClient ?? throw new ArgumentNullException(nameof(storeClient));
 	}
 
 	public event EventHandler? LicenseChanged;
@@ -35,6 +40,12 @@ public sealed class LicenseService : ILicenseService
 		get => _debugForcePro;
 		set
 		{
+#if !DEBUG
+			if (value)
+			{
+				throw new InvalidOperationException("The Pro override is available only in debug builds.");
+			}
+#endif
 			if (_debugForcePro == value)
 			{
 				return;
@@ -60,12 +71,7 @@ public sealed class LicenseService : ILicenseService
 		cancellationToken.ThrowIfCancellationRequested();
 		try
 		{
-			_storeContext = StoreContext.GetDefault();
-			if (windowHandle != IntPtr.Zero)
-			{
-				InitializeWithWindow(_storeContext, windowHandle);
-			}
-
+			_storeClient ??= new WindowsProStoreClient(windowHandle);
 			await RefreshLicenseAsync(cancellationToken).ConfigureAwait(false);
 			LastError = null;
 		}
@@ -84,46 +90,21 @@ public sealed class LicenseService : ILicenseService
 	public async Task<bool> PurchaseProAsync(CancellationToken cancellationToken = default)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
-		if (_storeContext is null)
+		if (_storeClient is null)
 		{
 			LastError = "Initialize the Store license service with the app window before purchasing.";
 			return false;
 		}
 		if (string.IsNullOrWhiteSpace(_proProductStoreId))
 		{
-			LastError = "Set SCALEVIEW_PRO_STORE_ID to the durable Pro add-on Store ID before offering purchases.";
+			LastError = "Pro purchases are not configured. Set the ScaleViewProStoreId build property to the durable Pro add-on Store ID, or set SCALEVIEW_PRO_STORE_ID for local development.";
 			return false;
 		}
 
+		StorePurchaseStatus status;
 		try
 		{
-			var productQuery = await _storeContext.GetStoreProductsAsync(
-				new[] { "Durable" },
-				new[] { _proProductStoreId }).AsTask(cancellationToken).ConfigureAwait(false);
-			if (productQuery.ExtendedError is not null)
-			{
-				throw productQuery.ExtendedError;
-			}
-			if (!productQuery.Products.TryGetValue(_proProductStoreId, out var product))
-			{
-				LastError = $"The Store did not return the configured Pro add-on '{_proProductStoreId}'.";
-				return false;
-			}
-
-			var purchase = await product.RequestPurchaseAsync().AsTask(cancellationToken).ConfigureAwait(false);
-			if (purchase.ExtendedError is not null)
-			{
-				throw purchase.ExtendedError;
-			}
-			if (purchase.Status != StorePurchaseStatus.Succeeded)
-			{
-				LastError = $"The Store purchase did not complete (status: {purchase.Status}).";
-				return false;
-			}
-
-			await RefreshLicenseAsync(cancellationToken).ConfigureAwait(false);
-			LastError = IsProUnlocked ? null : "The purchase succeeded, but the Store has not yet reported an active Pro add-on license.";
-			return IsProUnlocked;
+			status = await _storeClient.PurchaseAsync(_proProductStoreId, cancellationToken).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
@@ -135,19 +116,43 @@ public sealed class LicenseService : ILicenseService
 			Debug.WriteLine(LastError);
 			return false;
 		}
+
+		if (status is not StorePurchaseStatus.Succeeded and not StorePurchaseStatus.AlreadyPurchased)
+		{
+			LastError = $"The Store purchase did not complete (status: {status}).";
+			return false;
+		}
+
+		try
+		{
+			await RefreshLicenseAsync(cancellationToken).ConfigureAwait(false);
+			LastError = _storeProUnlocked ? null : "The Store has not yet reported an active Pro add-on license. Please try again later.";
+			return _storeProUnlocked;
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+			throw;
+		}
+		catch (Exception exception)
+		{
+			LastError = "The Store reported that Pro was purchased, but the license could not be verified. Please try the upgrade again later.";
+			Debug.WriteLine($"Could not refresh the Pro license after purchase: {exception}");
+			return false;
+		}
 	}
 
 	private async Task RefreshLicenseAsync(CancellationToken cancellationToken)
 	{
-		if (_storeContext is null)
+		if (_storeClient is null)
 		{
 			SetStoreLicense(false);
 			return;
 		}
 
-		var appLicense = await _storeContext.GetAppLicenseAsync().AsTask(cancellationToken).ConfigureAwait(false);
-		var hasPro = !string.IsNullOrWhiteSpace(_proProductStoreId) &&
-			appLicense.AddOnLicenses.TryGetValue(_proProductStoreId, out var addOnLicense) && addOnLicense.IsActive;
+		var skuIds = await _storeClient.GetActiveAddOnSkuIdsAsync(cancellationToken).ConfigureAwait(false);
+		var hasPro = !string.IsNullOrWhiteSpace(_proProductStoreId) && skuIds.Any(skuId =>
+			skuId.Length == _proProductStoreId.Length + 5 &&
+			skuId.StartsWith(_proProductStoreId + "/", StringComparison.OrdinalIgnoreCase));
 		SetStoreLicense(hasPro);
 	}
 
@@ -165,7 +170,52 @@ public sealed class LicenseService : ILicenseService
 			LicenseChanged?.Invoke(this, EventArgs.Empty);
 		}
 	}
+}
 
-	private static void InitializeWithWindow(StoreContext storeContext, IntPtr windowHandle) =>
-		WinRT.Interop.InitializeWithWindow.Initialize(storeContext, windowHandle);
+internal interface IProStoreClient
+{
+	Task<IReadOnlyList<string>> GetActiveAddOnSkuIdsAsync(CancellationToken cancellationToken);
+	Task<StorePurchaseStatus> PurchaseAsync(string productStoreId, CancellationToken cancellationToken);
+}
+
+internal sealed class WindowsProStoreClient : IProStoreClient
+{
+	private readonly StoreContext _context;
+
+	internal WindowsProStoreClient(IntPtr windowHandle)
+	{
+		_context = StoreContext.GetDefault();
+		if (windowHandle != IntPtr.Zero)
+		{
+			WinRT.Interop.InitializeWithWindow.Initialize(_context, windowHandle);
+		}
+	}
+
+	public async Task<IReadOnlyList<string>> GetActiveAddOnSkuIdsAsync(CancellationToken cancellationToken)
+	{
+		var license = await _context.GetAppLicenseAsync().AsTask(cancellationToken).ConfigureAwait(false);
+		return license.AddOnLicenses.Where(entry => entry.Value.IsActive).Select(entry => entry.Key).ToArray();
+	}
+
+	public async Task<StorePurchaseStatus> PurchaseAsync(string productStoreId, CancellationToken cancellationToken)
+	{
+		var products = await _context.GetStoreProductsAsync(
+			new[] { "Durable" }, new[] { productStoreId }).AsTask(cancellationToken).ConfigureAwait(false);
+		if (products.ExtendedError is not null)
+		{
+			throw products.ExtendedError;
+		}
+		if (!products.Products.TryGetValue(productStoreId, out var product))
+		{
+			throw new InvalidOperationException($"The Store did not return the configured Pro add-on '{productStoreId}'.");
+		}
+
+		var purchase = await product.RequestPurchaseAsync().AsTask(cancellationToken).ConfigureAwait(false);
+		if (purchase.ExtendedError is not null &&
+			purchase.Status is not StorePurchaseStatus.Succeeded and not StorePurchaseStatus.AlreadyPurchased)
+		{
+			throw purchase.ExtendedError;
+		}
+		return purchase.Status;
+	}
 }

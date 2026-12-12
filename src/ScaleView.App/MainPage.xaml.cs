@@ -7,6 +7,7 @@ using ScaleView.App.Services;
 using ScaleView.App.ViewModels;
 using ScaleView.Core.Interop;
 using ScaleView.Core.Services;
+using System.Reflection;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -26,7 +27,10 @@ public sealed partial class MainPage : Page
 		InitializeComponent();
 		_thumbnailService = new ShellThumbnailService(DispatcherQueue);
 		_storageCache = new StorageCacheService();
-		_licenseService = new LicenseService();
+		var proStoreId = typeof(App).Assembly
+			.GetCustomAttributes<AssemblyMetadataAttribute>()
+			.FirstOrDefault(attribute => attribute.Key == "ScaleView.ProStoreId")?.Value;
+		_licenseService = new LicenseService(proStoreId);
 		ViewModel = new ExplorerViewModel(new DirectoryScannerService(), DispatcherQueue, _storageCache, _licenseService);
 		ViewModel.ItemSizesChanged += ViewModel_ItemSizesChanged;
 		DataContext = ViewModel;

@@ -91,7 +91,8 @@
                 <Button.Flyout>
                     <Flyout>
                         <StackPanel Spacing="8" MinWidth="220">
-                            <ToggleSwitch Header="Debug: Force Pro" IsOn="{x:Bind ViewModel.DebugForcePro, Mode=TwoWay}" />
+                            <ToggleSwitch Header="Debug: Force Pro" IsOn="{x:Bind ViewModel.DebugForcePro, Mode=TwoWay}"
+                                          Visibility="{x:Bind ViewModel.IsDebugBuild, Converter={StaticResource BooleanToVisibilityConverter}}" />
                             <TextBlock Text="Icon scaling curve" FontWeight="SemiBold" />
                             <RadioButton Content="Standard" Tag="Standard" IsChecked="True" Checked="ScalingCurve_Checked"
                                          IsEnabled="{x:Bind ViewModel.IsProUnlocked, Mode=OneWay}" />

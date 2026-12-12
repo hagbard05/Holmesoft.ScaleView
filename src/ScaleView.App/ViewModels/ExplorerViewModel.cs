@@ -58,6 +58,11 @@ public sealed partial class ExplorerViewModel : ObservableObject
 	public bool IsProUnlocked => _licenseService.IsProUnlocked;
 	public bool IsFreeTier => !IsProUnlocked;
 	public string LicenseTierLabel => IsProUnlocked ? "Pro" : "Free";
+#if DEBUG
+	public bool IsDebugBuild => true;
+#else
+	public bool IsDebugBuild => false;
+#endif
 	public bool DebugForcePro
 	{
 		get => _licenseService.DebugForcePro;
