@@ -298,7 +298,6 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		}
 
 		_scanCancellation?.Cancel();
-		_scanCancellation?.Dispose();
 		var scanCancellation = new CancellationTokenSource();
 		_scanCancellation = scanCancellation;
 		var cancellationToken = scanCancellation.Token;
@@ -392,6 +391,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 				else
 				{
 					var item = new ExplorerItemViewModel(node);
+					item.UpdateSizeMode(UsePhysicalSizeOnDisk);
 					_itemsByPath.Add(itemPath, item);
 					Items.Add(item);
 				}
@@ -452,9 +452,9 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 				IsScanning = false;
 				RecalculateIconSizes();
-				scanCancellation.Dispose();
 				_scanCancellation = null;
 			}
+			scanCancellation.Dispose();
 		}
 	}
 

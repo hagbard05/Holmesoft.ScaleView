@@ -166,24 +166,29 @@ public sealed partial class MainPage : Page
 				FadeInThumbnail(image);
 			}
 		};
-		_realizedThumbnails[element] = new RealizedThumbnail(item, cancellation, handler);
+		var realized = new RealizedThumbnail(item, cancellation, handler);
+		_realizedThumbnails[element] = realized;
 		item.PropertyChanged += handler;
-		_ = LoadThumbnailAsync(item, cancellation);
+		_ = LoadThumbnailAsync(realized);
 	}
 
-	private async Task LoadThumbnailAsync(ExplorerItemViewModel item, CancellationTokenSource cancellation)
+	private async Task LoadThumbnailAsync(RealizedThumbnail realized)
 	{
 		try
 		{
-			await item.LoadThumbnailAsync(_thumbnailService, cancellation.Token);
+			await realized.Item.LoadThumbnailAsync(_thumbnailService, realized.Cancellation.Token);
 		}
-		catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+		catch (OperationCanceledException) when (realized.Cancellation.IsCancellationRequested)
 		{
 		}
 		catch (Exception exception)
 		{
-			Debug.WriteLine($"Thumbnail load failed for '{item.FullPath}': {exception}");
-			ViewModel.ErrorMessage = $"Thumbnail failed for '{item.Name}': {exception.Message}";
+			Debug.WriteLine($"Thumbnail load failed for '{realized.Item.FullPath}': {exception}");
+			ViewModel.ErrorMessage = $"Thumbnail failed for '{realized.Item.Name}': {exception.Message}";
+		}
+		finally
+		{
+			realized.DisposeCancellation();
 		}
 	}
 
@@ -192,8 +197,7 @@ public sealed partial class MainPage : Page
 		if (_realizedThumbnails.Remove(element, out var realized))
 		{
 			realized.Item.PropertyChanged -= realized.PropertyChangedHandler;
-			realized.Cancellation.Cancel();
-			realized.Cancellation.Dispose();
+			realized.Cancel();
 		}
 	}
 
@@ -268,8 +272,7 @@ public sealed partial class MainPage : Page
 		foreach (var (element, realized) in _realizedThumbnails.ToArray())
 		{
 			realized.Item.PropertyChanged -= realized.PropertyChangedHandler;
-			realized.Cancellation.Cancel();
-			realized.Cancellation.Dispose();
+			realized.Cancel();
 			_realizedThumbnails.Remove(element);
 		}
 
@@ -311,7 +314,41 @@ public sealed partial class MainPage : Page
 		storyboard.Begin();
 	}
 
-	private sealed record RealizedThumbnail(ExplorerItemViewModel Item, CancellationTokenSource Cancellation, PropertyChangedEventHandler PropertyChangedHandler);
+	private sealed class RealizedThumbnail(
+		ExplorerItemViewModel item,
+		CancellationTokenSource cancellation,
+		PropertyChangedEventHandler propertyChangedHandler)
+	{
+		private readonly object _cancellationLock = new();
+		private bool _disposed;
+
+		public ExplorerItemViewModel Item { get; } = item;
+		public CancellationTokenSource Cancellation { get; } = cancellation;
+		public PropertyChangedEventHandler PropertyChangedHandler { get; } = propertyChangedHandler;
+
+		public void Cancel()
+		{
+			lock (_cancellationLock)
+			{
+				if (!_disposed)
+				{
+					Cancellation.Cancel();
+				}
+			}
+		}
+
+		public void DisposeCancellation()
+		{
+			lock (_cancellationLock)
+			{
+				if (!_disposed)
+				{
+					_disposed = true;
+					Cancellation.Dispose();
+				}
+			}
+		}
+	}
 
 	private void TogglePathEditor_Click(object sender, RoutedEventArgs args)
 	{

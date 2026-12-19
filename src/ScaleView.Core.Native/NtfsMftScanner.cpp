@@ -251,8 +251,18 @@ namespace
 		}
 	}
 
+	bool IsVolumeOpenFileByIdUnsupported(DWORD error) noexcept
+	{
+		return error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION || error == ERROR_INVALID_PARAMETER;
+	}
+
 	bool TryReadNodeSize(HANDLE volumeHandle, MftNode& node)
 	{
+		if ((node.flags & SV_FLAG_DIRECTORY) != 0)
+		{
+			return true;
+		}
+
 		FILE_ID_DESCRIPTOR descriptor{};
 		descriptor.dwSize = sizeof(descriptor);
 		descriptor.Type = FileIdType;
@@ -266,32 +276,39 @@ namespace
 			FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT));
 		if (!fileHandle)
 		{
-			return false;
+			if (IsVolumeOpenFileByIdUnsupported(GetLastError()))
+			{
+				return false;
+			}
+			node.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN | SV_FLAG_SCAN_INCOMPLETE;
+			return true;
 		}
 
 		FILE_STANDARD_INFO standardInfo{};
 		if (!GetFileInformationByHandleEx(fileHandle.get(), FileStandardInfo, &standardInfo, sizeof(standardInfo)))
 		{
-			return false;
+			if (IsVolumeOpenFileByIdUnsupported(GetLastError()))
+			{
+				return false;
+			}
+			node.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN | SV_FLAG_SCAN_INCOMPLETE;
+			return true;
 		}
 
-		if ((node.flags & SV_FLAG_DIRECTORY) == 0)
+		node.logicalSize = standardInfo.EndOfFile.QuadPart > 0
+			? static_cast<uint64_t>(standardInfo.EndOfFile.QuadPart)
+			: 0;
+		if ((node.flags & (SV_FLAG_CLOUD_PLACEHOLDER | SV_FLAG_PHYSICAL_SIZE_UNKNOWN)) != 0)
 		{
-			node.logicalSize = standardInfo.EndOfFile.QuadPart > 0
-				? static_cast<uint64_t>(standardInfo.EndOfFile.QuadPart)
-				: 0;
-			if ((node.flags & (SV_FLAG_CLOUD_PLACEHOLDER | SV_FLAG_PHYSICAL_SIZE_UNKNOWN)) != 0)
-			{
-				node.physicalSizeOnDisk = 0;
-			}
-			else if (standardInfo.AllocationSize.QuadPart < 0)
-			{
-				node.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
-			}
-			else
-			{
-				node.physicalSizeOnDisk = static_cast<uint64_t>(standardInfo.AllocationSize.QuadPart);
-			}
+			node.physicalSizeOnDisk = 0;
+		}
+		else if (standardInfo.AllocationSize.QuadPart < 0)
+		{
+			node.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
+		}
+		else
+		{
+			node.physicalSizeOnDisk = static_cast<uint64_t>(standardInfo.AllocationSize.QuadPart);
 		}
 
 		return true;
@@ -370,7 +387,7 @@ SV_RESULT TryScanNtfsMft(
 		pending.pop_back();
 		traversal.push_back(current);
 		MftNode& node = nodes[current];
-		if (current != rootIndex && !TryReadNodeSize(volumeHandle.get(), node))
+		if (current != rootIndex && (node.flags & SV_FLAG_DIRECTORY) == 0 && !TryReadNodeSize(volumeHandle.get(), node))
 		{
 			return SV_OK;
 		}
@@ -418,6 +435,10 @@ SV_RESULT TryScanNtfsMft(
 					if ((nodes[child].flags & SV_FLAG_PHYSICAL_SIZE_UNKNOWN) != 0)
 					{
 						node.flags |= SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
+					}
+					if ((nodes[child].flags & SV_FLAG_SCAN_INCOMPLETE) != 0)
+					{
+						node.flags |= SV_FLAG_SCAN_INCOMPLETE;
 					}
 				}
 			}
