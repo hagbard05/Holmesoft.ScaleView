@@ -66,6 +66,7 @@ typedef struct SV_USN_CHANGE_ENTRY
 } SV_USN_CHANGE_ENTRY;
 
 typedef void(__stdcall* SV_USN_CHANGE_CALLBACK)(const SV_USN_CHANGE_ENTRY* entry, void* userData);
+typedef void(__stdcall* SV_RESOLVED_PATH_CALLBACK)(uint64_t fileReferenceNumber, const wchar_t* path, void* userData);
 
 SCALEVIEW_API SV_RESULT __stdcall sv_create_session(SV_SESSION* outSession);
 SCALEVIEW_API SV_RESULT __stdcall sv_destroy_session(SV_SESSION session);
@@ -78,6 +79,8 @@ SCALEVIEW_API SV_RESULT __stdcall sv_show_context_menu(void* ownerHwnd, const wc
 SCALEVIEW_API SV_RESULT __stdcall sv_query_usn_checkpoint(wchar_t driveLetter, SV_USN_CHECKPOINT* outCheckpoint);
 SCALEVIEW_API SV_RESULT __stdcall sv_read_usn_changes(wchar_t driveLetter, uint64_t expectedJournalId, int64_t startUsn,
 	SV_USN_CHANGE_CALLBACK callback, void* userData, int64_t* outNewNextUsn);
+SCALEVIEW_API SV_RESULT __stdcall sv_resolve_file_ids(wchar_t driveLetter, const uint64_t* fileReferenceNumbers,
+	uint32_t count, SV_RESOLVED_PATH_CALLBACK callback, void* userData);
 
 #ifdef __cplusplus
 }

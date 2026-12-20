@@ -341,14 +341,14 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 					if (TryGetDriveLetter(fullPath, out var driveLetter))
 					{
-						var cacheIsCurrent = await _storageCache.SyncVolumeDeltasAsync(driveLetter, cancellationToken);
+						var cacheIsCurrent = await _storageCache.SyncVolumeDeltasAsync(driveLetter, fullPath, cancellationToken);
 						if (!cacheIsCurrent)
 						{
-						Items.Clear();
-						_itemsByPath.Clear();
-						TotalDirectorySizeFormatted = "0 B";
-						ItemCountLabel = "0 items";
-					}
+							Items.Clear();
+							_itemsByPath.Clear();
+							TotalDirectorySizeFormatted = "0 B";
+							ItemCountLabel = "0 items";
+						}
 					}
 				}
 				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

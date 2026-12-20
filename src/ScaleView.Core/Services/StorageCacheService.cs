@@ -11,7 +11,12 @@ namespace ScaleView.Core.Services;
 public sealed class StorageCacheService
 {
 	private const int CurrentSchemaVersion = 1;
+	private const uint UsnReasonFileDelete = 0x00000200;
+	private const uint UsnReasonRenameOldName = 0x00001000;
+	private const uint UsnRemovalReasons = UsnReasonFileDelete | UsnReasonRenameOldName;
 	private readonly string _databasePath;
+	private readonly string _databaseDirectory;
+	private readonly HashSet<string> _selfCacheFileNames;
 	private readonly SemaphoreSlim _initializationGate = new(1, 1);
 	private readonly SemaphoreSlim _databaseGate = new(1, 1);
 	private Task? _initializationTask;
@@ -19,6 +24,16 @@ public sealed class StorageCacheService
 	public StorageCacheService(string? databasePath = null)
 	{
 		_databasePath = databasePath ?? GetDefaultDatabasePath();
+		var normalizedDatabasePath = NormalizePath(_databasePath);
+		_databaseDirectory = NormalizePath(Path.GetDirectoryName(normalizedDatabasePath) ?? normalizedDatabasePath);
+		var dbFileName = Path.GetFileName(normalizedDatabasePath);
+		_selfCacheFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+		{
+			dbFileName,
+			dbFileName + "-wal",
+			dbFileName + "-shm",
+			dbFileName + "-journal"
+		};
 	}
 
 	public string DatabasePath => _databasePath;
@@ -171,7 +186,13 @@ public sealed class StorageCacheService
 		}
 	}
 
-	public async Task<bool> SyncVolumeDeltasAsync(char driveLetter, CancellationToken cancellationToken = default)
+	public Task<bool> SyncVolumeDeltasAsync(char driveLetter, CancellationToken cancellationToken = default) =>
+		SyncVolumeDeltasAsync(driveLetter, targetDirectoryPath: null, cancellationToken);
+
+	public async Task<bool> SyncVolumeDeltasAsync(
+		char driveLetter,
+		string? targetDirectoryPath,
+		CancellationToken cancellationToken = default)
 	{
 		driveLetter = char.ToUpperInvariant(driveLetter);
 		if (driveLetter is < 'A' or > 'Z')
@@ -203,13 +224,21 @@ public sealed class StorageCacheService
 
 		var currentCheckpoint = status.Checkpoint;
 		if (checkpoint.Value.JournalId != currentCheckpoint.JournalId ||
-			checkpoint.Value.NextUsn < currentCheckpoint.LowestValidUsn)
+			checkpoint.Value.NextUsn < currentCheckpoint.LowestValidUsn ||
+			checkpoint.Value.NextUsn > currentCheckpoint.NextUsn)
 		{
 			await InvalidateDriveAsync(driveLetter, cancellationToken).ConfigureAwait(false);
 			return false;
 		}
 
-		var callbackState = new UsnCallbackState();
+		var cachedParentPaths = await GetCachedParentPathsAsync(driveLetter, cancellationToken).ConfigureAwait(false);
+		if (cachedParentPaths.Count == 0)
+		{
+			await SaveCheckpointAsync(driveLetter, currentCheckpoint.JournalId, currentCheckpoint.NextUsn, cancellationToken).ConfigureAwait(false);
+			return true;
+		}
+
+		var callbackState = new UsnCallbackState(_selfCacheFileNames);
 		var callbackHandle = GCHandle.Alloc(callbackState);
 		(NativeResult Result, long NewNextUsn) readOutcome;
 		try
@@ -243,15 +272,89 @@ public sealed class StorageCacheService
 		{
 			throw new InvalidOperationException("The USN journal callback failed.", callbackState.Error);
 		}
-
-		if (callbackState.ChangeCount > 0)
+		if (newNextUsn < checkpoint.Value.NextUsn)
 		{
 			await InvalidateDriveAsync(driveLetter, cancellationToken).ConfigureAwait(false);
 			return false;
 		}
 
-		await SaveCheckpointAsync(driveLetter, currentCheckpoint.JournalId, newNextUsn, cancellationToken).ConfigureAwait(false);
-		return true;
+		if (callbackState.ParentChanges.Count == 0)
+		{
+			await SaveCheckpointAsync(driveLetter, currentCheckpoint.JournalId, newNextUsn, cancellationToken).ConfigureAwait(false);
+			return true;
+		}
+
+		var uniqueParentIds = callbackState.ParentChanges.Keys.ToArray();
+		var resolveState = new ResolvePathCallbackState();
+		var resolveHandle = GCHandle.Alloc(resolveState);
+		NativeResult resolveResult;
+		try
+		{
+			var resolveData = GCHandle.ToIntPtr(resolveHandle);
+			resolveResult = await Task.Run(
+				() => ResolveFileIds(driveLetter, uniqueParentIds, resolveData),
+				cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			resolveHandle.Free();
+		}
+		if (resolveResult is NativeResult.AccessDenied or NativeResult.NotSupported)
+		{
+			return false;
+		}
+		if (resolveResult != NativeResult.Success)
+		{
+			throw new InvalidOperationException($"Could not resolve changed paths on {driveLetter}: (status {resolveResult}).");
+		}
+		if (resolveState.Error is not null)
+		{
+			throw new InvalidOperationException("The path resolution callback failed.", resolveState.Error);
+		}
+
+		var pathChanges = new List<UsnPathChange>(resolveState.ResolvedPaths.Count + callbackState.RemovedEntries.Count);
+		foreach (var (parentFrn, rawParentPath) in resolveState.ResolvedPaths)
+		{
+			var hasNonSelfCacheChange = callbackState.ParentChanges[parentFrn];
+			pathChanges.Add(new UsnPathChange(rawParentPath, FileName: null, IsRemoval: false, OnlySelfCacheFiles: !hasNonSelfCacheChange));
+		}
+		foreach (var (parentFrn, fileName) in callbackState.RemovedEntries)
+		{
+			if (resolveState.ResolvedPaths.TryGetValue(parentFrn, out var rawParentPath))
+			{
+				pathChanges.Add(new UsnPathChange(rawParentPath, fileName, IsRemoval: true, OnlySelfCacheFiles: false));
+			}
+		}
+
+		return await ApplyUsnChangesAsync(
+			driveLetter,
+			currentCheckpoint.JournalId,
+			newNextUsn,
+			cachedParentPaths,
+			pathChanges,
+			targetDirectoryPath,
+			cancellationToken).ConfigureAwait(false);
+	}
+
+	internal async Task<bool> ApplyUsnChangesAsync(
+		char driveLetter,
+		ulong journalId,
+		long newNextUsn,
+		IReadOnlyCollection<UsnPathChange> changes,
+		string? targetDirectoryPath = null,
+		CancellationToken cancellationToken = default)
+	{
+		driveLetter = char.ToUpperInvariant(driveLetter);
+		await InitializeAsync(cancellationToken).ConfigureAwait(false);
+		var cachedParentPaths = await GetCachedParentPathsAsync(driveLetter, cancellationToken).ConfigureAwait(false);
+		return await ApplyUsnChangesAsync(
+			driveLetter,
+			journalId,
+			newNextUsn,
+			cachedParentPaths,
+			changes,
+			targetDirectoryPath,
+			cancellationToken).ConfigureAwait(false);
 	}
 
 	public async Task<VolumeCheckpoint?> QueryVolumeCheckpointAsync(char driveLetter, CancellationToken cancellationToken = default)
@@ -495,6 +598,178 @@ public sealed class StorageCacheService
 		}
 	}
 
+	private async Task<List<string>> GetCachedParentPathsAsync(char driveLetter, CancellationToken cancellationToken)
+	{
+		var prefix = $"{char.ToUpperInvariant(driveLetter)}:{Path.DirectorySeparatorChar}";
+		await _databaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		try
+		{
+			await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+			await using var command = connection.CreateCommand();
+			command.CommandText = """
+				SELECT DISTINCT ParentPath
+				FROM CachedNodes
+				WHERE substr(ParentPath, 1, length($prefix)) = $prefix COLLATE NOCASE;
+				""";
+			command.Parameters.AddWithValue("$prefix", prefix);
+			var parentPaths = new List<string>();
+			await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+			while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+			{
+				parentPaths.Add(reader.GetString(0));
+			}
+			return parentPaths;
+		}
+		finally
+		{
+			_databaseGate.Release();
+		}
+	}
+
+	private async Task<bool> ApplyUsnChangesAsync(
+		char driveLetter,
+		ulong journalId,
+		long newNextUsn,
+		IReadOnlyCollection<string> cachedParentPaths,
+		IReadOnlyCollection<UsnPathChange> changes,
+		string? targetDirectoryPath,
+		CancellationToken cancellationToken)
+	{
+		var changedDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var removedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+		foreach (var change in changes)
+		{
+			var parentPath = NormalizePath(change.ParentDirectoryPath);
+			var isInDatabaseDirectory = IsSamePath(parentPath, _databaseDirectory);
+
+			if (change.IsRemoval)
+			{
+				if (isInDatabaseDirectory &&
+					change.FileName is not null &&
+					_selfCacheFileNames.Contains(change.FileName))
+				{
+					continue;
+				}
+
+				if (!string.IsNullOrEmpty(change.FileName))
+				{
+					removedPaths.Add(NormalizePath(Path.Combine(parentPath, change.FileName)));
+				}
+				changedDirectories.Add(parentPath);
+				continue;
+			}
+
+			if (change.OnlySelfCacheFiles && isInDatabaseDirectory)
+			{
+				continue;
+			}
+
+			changedDirectories.Add(parentPath);
+		}
+
+		var staleParentPaths = new List<string>();
+		if (changedDirectories.Count > 0 || removedPaths.Count > 0)
+		{
+			foreach (var cachedParent in cachedParentPaths)
+			{
+				var normalizedCachedParent = NormalizePath(cachedParent);
+				if (IsInvalidatedPath(normalizedCachedParent, changedDirectories, removedPaths))
+				{
+					staleParentPaths.Add(cachedParent);
+				}
+			}
+		}
+
+		var targetInvalidated = targetDirectoryPath is not null &&
+			(changedDirectories.Count > 0 || removedPaths.Count > 0) &&
+			IsInvalidatedPath(NormalizePath(targetDirectoryPath), changedDirectories, removedPaths);
+
+		await _databaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		try
+		{
+			await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+			await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+			if (staleParentPaths.Count > 0)
+			{
+				await using var deleteCommand = connection.CreateCommand();
+				deleteCommand.Transaction = (SqliteTransaction)transaction;
+				deleteCommand.CommandText = "DELETE FROM CachedNodes WHERE ParentPath = $parentPath;";
+				var parentParameter = deleteCommand.Parameters.Add("$parentPath", SqliteType.Text);
+				foreach (var staleParent in staleParentPaths)
+				{
+					cancellationToken.ThrowIfCancellationRequested();
+					parentParameter.Value = staleParent;
+					await deleteCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+				}
+			}
+
+			await using var checkpointCommand = connection.CreateCommand();
+			checkpointCommand.Transaction = (SqliteTransaction)transaction;
+			checkpointCommand.CommandText = """
+				INSERT INTO VolumeCheckpoints(DriveLetter, JournalId, NextUsn, UpdatedUtc)
+				VALUES($driveLetter, $journalId, $nextUsn, $updatedUtc)
+				ON CONFLICT(DriveLetter) DO UPDATE SET
+					JournalId = excluded.JournalId,
+					NextUsn = excluded.NextUsn,
+					UpdatedUtc = excluded.UpdatedUtc;
+				""";
+			checkpointCommand.Parameters.AddWithValue("$driveLetter", char.ToUpperInvariant(driveLetter).ToString());
+			checkpointCommand.Parameters.AddWithValue("$journalId", unchecked((long)journalId));
+			checkpointCommand.Parameters.AddWithValue("$nextUsn", newNextUsn);
+			checkpointCommand.Parameters.AddWithValue("$updatedUtc", DateTimeOffset.UtcNow.ToString("O"));
+			await checkpointCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+			await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+		}
+		finally
+		{
+			_databaseGate.Release();
+		}
+
+		return !targetInvalidated;
+	}
+
+	private static bool IsInvalidatedPath(
+		string normalizedPath,
+		HashSet<string> changedDirectories,
+		HashSet<string> removedPaths)
+	{
+		foreach (var changedDirectory in changedDirectories)
+		{
+			if (IsSameOrAncestor(normalizedPath, changedDirectory))
+			{
+				return true;
+			}
+		}
+
+		foreach (var removedPath in removedPaths)
+		{
+			if (IsSameOrDescendant(normalizedPath, removedPath))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private static bool IsSamePath(string left, string right) =>
+		string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+	private static bool IsSameOrAncestor(string ancestor, string path)
+	{
+		if (IsSamePath(ancestor, path))
+		{
+			return true;
+		}
+
+		var prefix = EnsureTrailingSeparator(ancestor);
+		return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+	}
+
+	private static bool IsSameOrDescendant(string path, string ancestor) =>
+		IsSameOrAncestor(ancestor, path);
+
 	private async Task InvalidateDriveAsync(char driveLetter, CancellationToken cancellationToken)
 	{
 		await _databaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -505,7 +780,7 @@ public sealed class StorageCacheService
 			var prefix = $"{char.ToUpperInvariant(driveLetter)}:{Path.DirectorySeparatorChar}";
 			await using var deleteNodes = connection.CreateCommand();
 			deleteNodes.Transaction = (SqliteTransaction)transaction;
-			deleteNodes.CommandText = "DELETE FROM CachedNodes WHERE substr(FullPath, 1, length($prefix)) = $prefix;";
+			deleteNodes.CommandText = "DELETE FROM CachedNodes WHERE substr(FullPath, 1, length($prefix)) = $prefix COLLATE NOCASE;";
 			deleteNodes.Parameters.AddWithValue("$prefix", prefix);
 			await deleteNodes.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 			await using var deleteCheckpoint = connection.CreateCommand();
@@ -537,6 +812,22 @@ public sealed class StorageCacheService
 		return (result, newNextUsn);
 	}
 
+	private static unsafe NativeResult ResolveFileIds(
+		char driveLetter,
+		ulong[] fileReferenceNumbers,
+		IntPtr userData)
+	{
+		fixed (ulong* pointer = fileReferenceNumbers)
+		{
+			return NativeBridge.sv_resolve_file_ids(
+				driveLetter,
+				pointer,
+				(uint)fileReferenceNumbers.Length,
+				&RecordResolvedPath,
+				userData);
+		}
+	}
+
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void RecordUsnChange(NativeUsnChangeEntry* entry, IntPtr userData)
 	{
@@ -545,13 +836,75 @@ public sealed class StorageCacheService
 			return;
 		}
 
-		var state = (UsnCallbackState?)GCHandle.FromIntPtr(userData).Target;
-		if (state is null)
+		UsnCallbackState? state = null;
+		try
+		{
+			state = (UsnCallbackState?)GCHandle.FromIntPtr(userData).Target;
+			if (state is null)
+			{
+				return;
+			}
+
+			var fileNameSpan = entry->FileName != null
+				? MemoryMarshal.CreateReadOnlySpanFromNullTerminated(entry->FileName)
+				: ReadOnlySpan<char>.Empty;
+			var isSelfCacheFileName = !fileNameSpan.IsEmpty && state.SelfCacheFileNameLookup.Contains(fileNameSpan);
+			if (state.ParentChanges.TryGetValue(entry->ParentFileReferenceNumber, out var hasNonSelfCacheChange))
+			{
+				if (!hasNonSelfCacheChange && !isSelfCacheFileName)
+				{
+					state.ParentChanges[entry->ParentFileReferenceNumber] = true;
+				}
+			}
+			else
+			{
+				state.ParentChanges[entry->ParentFileReferenceNumber] = !isSelfCacheFileName;
+			}
+
+			if ((entry->Reason & UsnRemovalReasons) != 0 && !fileNameSpan.IsEmpty)
+			{
+				state.RemovedEntries.Add((entry->ParentFileReferenceNumber, new string(fileNameSpan)));
+			}
+		}
+		catch (Exception exception)
+		{
+			if (state is not null)
+			{
+				Interlocked.CompareExchange(ref state.Error, exception, null);
+			}
+		}
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static unsafe void RecordResolvedPath(ulong fileReferenceNumber, char* path, IntPtr userData)
+	{
+		if (path == null || userData == IntPtr.Zero)
 		{
 			return;
 		}
 
-		Interlocked.Increment(ref state.ChangeCount);
+		ResolvePathCallbackState? state = null;
+		try
+		{
+			state = (ResolvePathCallbackState?)GCHandle.FromIntPtr(userData).Target;
+			if (state is null)
+			{
+				return;
+			}
+
+			var resolvedPath = Marshal.PtrToStringUni((IntPtr)path);
+			if (!string.IsNullOrEmpty(resolvedPath))
+			{
+				state.ResolvedPaths[fileReferenceNumber] = resolvedPath;
+			}
+		}
+		catch (Exception exception)
+		{
+			if (state is not null)
+			{
+				Interlocked.CompareExchange(ref state.Error, exception, null);
+			}
+		}
 	}
 
 	private static string GetDefaultDatabasePath()
@@ -601,9 +954,24 @@ public sealed class StorageCacheService
 	private static long ToDatabaseInteger(ulong value) => value > long.MaxValue ? long.MaxValue : (long)value;
 	private static ulong FromDatabaseInteger(long value) => value < 0 ? 0UL : (ulong)value;
 
-	private sealed class UsnCallbackState
+	internal readonly record struct UsnPathChange(
+		string ParentDirectoryPath,
+		string? FileName,
+		bool IsRemoval,
+		bool OnlySelfCacheFiles);
+
+	private sealed class UsnCallbackState(HashSet<string> selfCacheFileNames)
 	{
-		internal int ChangeCount;
+		internal Dictionary<ulong, bool> ParentChanges { get; } = [];
+		internal HashSet<(ulong ParentFrn, string FileName)> RemovedEntries { get; } = [];
+		internal HashSet<string>.AlternateLookup<ReadOnlySpan<char>> SelfCacheFileNameLookup { get; } =
+			selfCacheFileNames.GetAlternateLookup<ReadOnlySpan<char>>();
+		internal Exception? Error;
+	}
+
+	private sealed class ResolvePathCallbackState
+	{
+		internal Dictionary<ulong, string> ResolvedPaths { get; } = [];
 		internal Exception? Error;
 	}
 }

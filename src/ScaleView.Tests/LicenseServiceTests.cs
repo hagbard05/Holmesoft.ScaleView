@@ -93,7 +93,7 @@ public sealed class LicenseServiceTests
 
 #if DEBUG
 	[Fact]
-	public async Task DebugOverrideDoesNotMakeAnUnverifiedPurchaseSucceed()
+	public async Task DebugOverrideDoesNotMakeAnUnverifiedPurchaseSucceed(
 	{
 		var store = new FakeProStoreClient { PurchaseStatus = StorePurchaseStatus.Succeeded };
 		var license = new LicenseService(ProStoreId, store);

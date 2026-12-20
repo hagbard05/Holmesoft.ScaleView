@@ -127,6 +127,15 @@ internal static partial class NativeBridge
 		IntPtr userData,
 		out long newNextUsn);
 
+	[LibraryImport(LibraryName, EntryPoint = "sv_resolve_file_ids")]
+	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+	internal static unsafe partial NativeResult sv_resolve_file_ids(
+		[MarshalAs(UnmanagedType.U2)] char driveLetter,
+		ulong* fileReferenceNumbers,
+		uint count,
+		delegate* unmanaged[Stdcall]<ulong, char*, IntPtr, void> callback,
+		IntPtr userData);
+
 	internal static NativeSessionHandle CreateSession()
 	{
 		var result = CreateSessionNative(out var session);

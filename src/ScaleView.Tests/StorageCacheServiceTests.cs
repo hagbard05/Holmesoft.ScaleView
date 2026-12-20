@@ -74,6 +74,165 @@ public sealed class StorageCacheServiceTests
 	}
 
 	[Fact]
+	public async Task ApplyUsnChangesInvalidatesOnlyAffectedFoldersAndAncestors()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var root = Path.Combine(Path.GetTempPath(), $"ScaleView-usn-{Guid.NewGuid():N}");
+		var driveLetter = char.ToUpperInvariant(Path.GetPathRoot(root)![0]);
+		var pictures = Path.Combine(root, "Pictures");
+		var vacation = Path.Combine(pictures, "Vacation");
+		var documents = Path.Combine(root, "Documents");
+		var nodes = new[]
+		{
+			new FileSystemNode(pictures, "Pictures", 100, 100, true, false, 1),
+			new FileSystemNode(documents, "Documents", 200, 200, true, false, 1),
+			new FileSystemNode(Path.Combine(pictures, "a.jpg"), "a.jpg", 100, 100, false, false, 0),
+			new FileSystemNode(Path.Combine(vacation, "beach.jpg"), "beach.jpg", 50, 50, false, false, 0),
+			new FileSystemNode(Path.Combine(documents, "notes.txt"), "notes.txt", 200, 200, false, false, 0)
+		};
+
+		try
+		{
+			await cache.UpsertNodesAsync(nodes);
+
+			var targetCurrent = await cache.ApplyUsnChangesAsync(
+				driveLetter,
+				journalId: 42,
+				newNextUsn: 120,
+				[new StorageCacheService.UsnPathChange(Path.Combine(vacation, "Nested"), null, IsRemoval: false, OnlySelfCacheFiles: false)],
+				targetDirectoryPath: documents);
+
+			Assert.True(targetCurrent);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(root));
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(pictures));
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(vacation));
+			Assert.Single(await cache.TryGetCachedChildrenAsync(documents));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task ApplyUsnChangesIgnoresSelfCacheWritesButInvalidatesOtherFilesInSameDirectory()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var databaseDirectory = Path.GetDirectoryName(databasePath)!;
+		var driveLetter = char.ToUpperInvariant(Path.GetPathRoot(databasePath)![0]);
+		var otherFolder = Path.Combine(Path.GetTempPath(), $"ScaleView-other-{Guid.NewGuid():N}");
+		var nodes = new[]
+		{
+			new FileSystemNode(Path.Combine(databaseDirectory, "marker.txt"), "marker.txt", 10, 10, false, false, 0),
+			new FileSystemNode(Path.Combine(otherFolder, "keep.txt"), "keep.txt", 20, 20, false, false, 0)
+		};
+
+		try
+		{
+			await cache.UpsertNodesAsync(nodes);
+
+			var selfWriteCurrent = await cache.ApplyUsnChangesAsync(
+				driveLetter,
+				journalId: 42,
+				newNextUsn: 100,
+				[
+					new StorageCacheService.UsnPathChange(databaseDirectory, null, IsRemoval: false, OnlySelfCacheFiles: true),
+					new StorageCacheService.UsnPathChange(databaseDirectory, "cache.db-wal", IsRemoval: true, OnlySelfCacheFiles: false)
+				],
+				targetDirectoryPath: databaseDirectory);
+
+			Assert.True(selfWriteCurrent);
+			Assert.Single(await cache.TryGetCachedChildrenAsync(databaseDirectory));
+			Assert.Single(await cache.TryGetCachedChildrenAsync(otherFolder));
+
+			var otherFileCurrent = await cache.ApplyUsnChangesAsync(
+				driveLetter,
+				journalId: 42,
+				newNextUsn: 110,
+				[new StorageCacheService.UsnPathChange(databaseDirectory, null, IsRemoval: false, OnlySelfCacheFiles: false)],
+				targetDirectoryPath: databaseDirectory);
+
+			Assert.False(otherFileCurrent);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(databaseDirectory));
+			Assert.Single(await cache.TryGetCachedChildrenAsync(otherFolder));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task ApplyUsnChangesInvalidatesRemovedSubtreeAndMatchesCaseInsensitively()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var root = Path.Combine(Path.GetTempPath(), $"ScaleView-remove-{Guid.NewGuid():N}");
+		var driveLetter = char.ToUpperInvariant(Path.GetPathRoot(root)![0]);
+		var oldFolder = Path.Combine(root, "OldFolder");
+		var nestedFolder = Path.Combine(oldFolder, "Nested");
+		var sibling = Path.Combine(root, "Sibling");
+		var nodes = new[]
+		{
+			new FileSystemNode(Path.Combine(nestedFolder, "file.bin"), "file.bin", 64, 64, false, false, 0),
+			new FileSystemNode(Path.Combine(sibling, "stay.bin"), "stay.bin", 32, 32, false, false, 0)
+		};
+
+		try
+		{
+			await cache.UpsertNodesAsync(nodes);
+
+			var lowerRoot = root.ToLowerInvariant();
+			var targetCurrent = await cache.ApplyUsnChangesAsync(
+				driveLetter,
+				journalId: 99,
+				newNextUsn: 200,
+				[new StorageCacheService.UsnPathChange(lowerRoot, "oldfolder", IsRemoval: true, OnlySelfCacheFiles: false)],
+				targetDirectoryPath: nestedFolder);
+
+			Assert.False(targetCurrent);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(nestedFolder));
+			Assert.Single(await cache.TryGetCachedChildrenAsync(sibling));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task ApplyUsnChangesUnrelatedChangeKeepsTargetCurrentAndAdvancesCheckpoint()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var root = Path.Combine(Path.GetTempPath(), $"ScaleView-unrelated-{Guid.NewGuid():N}");
+		var driveLetter = char.ToUpperInvariant(Path.GetPathRoot(root)![0]);
+		var target = Path.Combine(root, "Pictures");
+		var unrelated = Path.Combine(root, "Temp");
+
+		try
+		{
+			await cache.UpsertNodesAsync([new FileSystemNode(Path.Combine(target, "pic.png"), "pic.png", 128, 128, false, false, 0)]);
+
+			var targetCurrent = await cache.ApplyUsnChangesAsync(
+				driveLetter,
+				journalId: 77,
+				newNextUsn: 555,
+				[new StorageCacheService.UsnPathChange(unrelated, null, IsRemoval: false, OnlySelfCacheFiles: false)],
+				targetDirectoryPath: target);
+
+			Assert.True(targetCurrent);
+			Assert.Single(await cache.TryGetCachedChildrenAsync(target));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
 	public void DebugForceProRaisesLicenseChangedOnlyWhenTierChanges()
 	{
 		var license = new LicenseService("test-store-product");
