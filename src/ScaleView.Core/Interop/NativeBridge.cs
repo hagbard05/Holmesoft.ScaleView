@@ -63,6 +63,9 @@ internal static partial class NativeBridge
 	[LibraryImport("gdi32.dll", EntryPoint = "GetObjectW", SetLastError = true)]
 	private static partial int GetBitmapObject(IntPtr handle, int size, out NativeBitmap bitmap);
 
+	[LibraryImport("gdi32.dll", EntryPoint = "GetObjectW", SetLastError = true)]
+	private static partial int GetDibSection(IntPtr handle, int size, out NativeDibSection dibSection);
+
 	[LibraryImport("user32.dll", EntryPoint = "GetDC", SetLastError = true)]
 	private static partial IntPtr GetDeviceContext(IntPtr window);
 
@@ -171,6 +174,15 @@ internal static partial class NativeBridge
 		height = Math.Abs(nativeBitmap.Height);
 		var byteCount = checked(width * height * 4);
 		var pixels = new byte[byteCount];
+		if (GetDibSection(bitmap, Marshal.SizeOf<NativeDibSection>(), out var dib) == Marshal.SizeOf<NativeDibSection>() &&
+			dib.Bitmap.Bits != IntPtr.Zero && dib.Bitmap.WidthBytes == checked(width * 4) &&
+			dib.Header.Width == width && dib.Header.Height == -height && dib.Header.Planes == 1 &&
+			dib.Header.BitCount == 32 && dib.Header.Compression == 0)
+		{
+			Marshal.Copy(dib.Bitmap.Bits, pixels, 0, byteCount);
+			return pixels;
+		}
+
 		var bits = Marshal.AllocHGlobal(byteCount);
 		var deviceContext = GetDeviceContext(IntPtr.Zero);
 		if (deviceContext == IntPtr.Zero)
@@ -254,6 +266,18 @@ internal static partial class NativeBridge
 	{
 		internal NativeBitmapInfoHeader Header;
 		internal uint Color;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct NativeDibSection
+	{
+		internal NativeBitmap Bitmap;
+		internal NativeBitmapInfoHeader Header;
+		internal uint RedMask;
+		internal uint GreenMask;
+		internal uint BlueMask;
+		internal IntPtr Section;
+		internal uint Offset;
 	}
 
 	[StructLayout(LayoutKind.Sequential)]

@@ -41,6 +41,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		{
 			RecalculateIconSizes();
 			UpdateTotalSize();
+			ItemCountLabel = $"{Items.Count:N0} items";
 		};
 		CurrentPath = string.Empty;
 		SortBySize = true;
@@ -338,6 +339,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 					UpdateTotalSize();
 					ItemCountLabel = $"{Items.Count:N0} items";
 					SortItems();
+					ScheduleScaleRecalculation();
 
 					if (TryGetDriveLetter(fullPath, out var driveLetter))
 					{
@@ -396,11 +398,13 @@ public sealed partial class ExplorerViewModel : ObservableObject
 					Items.Add(item);
 				}
 
-				ItemCountLabel = $"{Items.Count:N0} items";
 				ScheduleScaleRecalculation();
 			}
 			scanCompleted = !cancellationToken.IsCancellationRequested;
+			_scaleTimer.Stop();
+			ItemCountLabel = $"{Items.Count:N0} items";
 			UpdateTotalSize();
+			RecalculateIconSizes();
 			SortItems();
 			itemsFinalized = true;
 			if (scanCompleted && scanIncomplete)
@@ -461,6 +465,7 @@ public sealed partial class ExplorerViewModel : ObservableObject
 		{
 			if (ReferenceEquals(_scanCancellation, scanCancellation))
 			{
+				_scaleTimer.Stop();
 				if (!itemsFinalized)
 				{
 					ItemCountLabel = $"{Items.Count:N0} items";
@@ -502,19 +507,24 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 	private void RecalculateIconSizes()
 	{
-		_scaleTimer.Stop();
 		if (Items.Count == 0)
 		{
 			return;
 		}
 
-		var sizes = Items.Select(item => item.GetSize(UsePhysicalSizeOnDisk)).ToArray();
-		var minimum = sizes.Min();
-		var maximum = sizes.Max();
-		var sizesChanged = false;
+		var minimum = ulong.MaxValue;
+		ulong maximum = 0;
 		foreach (var item in Items)
 		{
-			var curve = IsProUnlocked ? ScalingCurve : IconScalingCurve.Standard;
+			var size = item.GetSize(UsePhysicalSizeOnDisk);
+			minimum = Math.Min(minimum, size);
+			maximum = Math.Max(maximum, size);
+		}
+
+		var sizesChanged = false;
+		var curve = IsProUnlocked ? ScalingCurve : IconScalingCurve.Standard;
+		foreach (var item in Items)
+		{
 			var scaledSize = IconScaleCalculator.Calculate(item.GetSize(UsePhysicalSizeOnDisk), minimum, maximum, curve);
 			if (item.ScaledSizePx != scaledSize)
 			{
@@ -588,8 +598,10 @@ public sealed partial class ExplorerViewModel : ObservableObject
 
 	private void ScheduleScaleRecalculation()
 	{
-		_scaleTimer.Stop();
-		_scaleTimer.Start();
+		if (!_scaleTimer.IsRunning)
+		{
+			_scaleTimer.Start();
+		}
 	}
 
 	private void SortItems()

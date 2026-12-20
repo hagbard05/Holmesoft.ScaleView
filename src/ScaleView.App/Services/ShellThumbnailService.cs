@@ -107,20 +107,6 @@ public sealed partial class ShellThumbnailService : IDisposable
 				throw new InvalidOperationException($"The shell returned invalid BGRA pixel data for '{path}'.");
 			}
 
-			var anyAlpha = false;
-			for (var index = 3; index < pixels.Length; index += 4)
-			{
-				anyAlpha |= pixels[index] != 0;
-			}
-
-			if (!anyAlpha)
-			{
-				for (var index = 3; index < pixels.Length; index += 4)
-				{
-					pixels[index] = byte.MaxValue;
-				}
-			}
-
 			if (cancellationToken.IsCancellationRequested)
 			{
 				return null;

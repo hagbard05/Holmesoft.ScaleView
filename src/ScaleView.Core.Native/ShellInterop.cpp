@@ -254,9 +254,14 @@ namespace
 		const auto pixelCount = static_cast<size_t>(sourceInfo.bmWidth) * static_cast<size_t>(sourceInfo.bmHeight);
 		auto* pixels = static_cast<uint32_t*>(pixelData);
 		bool hasAlpha = false;
-		for (size_t index = 0; index < pixelCount; ++index)
+		bool requiresPremultiplication = false;
+		for (size_t index = 0; index < pixelCount && !(hasAlpha && requiresPremultiplication); ++index)
 		{
-			hasAlpha |= (pixels[index] & 0xFF000000u) != 0;
+			const uint32_t pixel = pixels[index];
+			const uint32_t alpha = pixel >> 24;
+			hasAlpha |= alpha != 0;
+			requiresPremultiplication |= (pixel & 0xFFu) > alpha ||
+				((pixel >> 8) & 0xFFu) > alpha || ((pixel >> 16) & 0xFFu) > alpha;
 		}
 		if (!hasAlpha)
 		{
@@ -267,17 +272,6 @@ namespace
 		}
 		else
 		{
-			bool requiresPremultiplication = false;
-			for (size_t index = 0; index < pixelCount; ++index)
-			{
-				const uint32_t alpha = pixels[index] >> 24;
-				const uint32_t color = pixels[index] & 0x00FFFFFFu;
-				const uint32_t blue = color & 0xFFu;
-				const uint32_t green = (color >> 8) & 0xFFu;
-				const uint32_t red = (color >> 16) & 0xFFu;
-				requiresPremultiplication |= blue > alpha || green > alpha || red > alpha;
-			}
-
 			if (requiresPremultiplication)
 			{
 				for (size_t index = 0; index < pixelCount; ++index)
