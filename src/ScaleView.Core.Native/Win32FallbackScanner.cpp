@@ -308,6 +308,54 @@ namespace
 	}
 }
 
+SV_RESULT ScanDescendantFiles(
+	const std::wstring& rootPath,
+	SV_SESSION_T& session,
+	SV_SCAN_CALLBACK callback,
+	void* userData)
+{
+	std::vector<std::wstring> pending{ AddExtendedPathPrefix(rootPath) };
+	std::mutex callbackMutex;
+	while (!pending.empty())
+	{
+		if (session.cancelRequested.load(std::memory_order_relaxed))
+		{
+			return SV_E_CANCELLED;
+		}
+
+		std::wstring directory = std::move(pending.back());
+		pending.pop_back();
+		const SV_RESULT result = EnumerateDirectory(directory, [&](const WIN32_FIND_DATAW& findData)
+		{
+			if (session.cancelRequested.load(std::memory_order_relaxed))
+			{
+				return SV_E_CANCELLED;
+			}
+			const uint32_t flags = GetEntryFlags(findData);
+			if ((flags & SV_FLAG_DIRECTORY) != 0)
+			{
+				if ((flags & (SV_FLAG_REPARSE_POINT | SV_FLAG_CLOUD_PLACEHOLDER)) == 0)
+				{
+					pending.push_back(JoinPath(directory, findData.cFileName));
+				}
+				return SV_OK;
+			}
+
+			ScanEntry entry;
+			entry.fullPath = JoinPath(directory, findData.cFileName);
+			entry.name = findData.cFileName;
+			entry.flags = flags | SV_FLAG_PHYSICAL_SIZE_UNKNOWN;
+			entry.logicalSize = GetLogicalSize(findData);
+			return EmitEntry(entry, session, callback, userData, callbackMutex);
+		});
+		if (result != SV_OK)
+		{
+			return result;
+		}
+	}
+	return SV_OK;
+}
+
 SV_RESULT ScanWithWin32Fallback(
 	const std::wstring& rootPath,
 	bool recursive,

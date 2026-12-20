@@ -425,6 +425,29 @@ extern "C" SV_RESULT __stdcall sv_scan_directory(
 	}
 }
 
+extern "C" SV_RESULT __stdcall sv_scan_descendant_files(
+	SV_SESSION session, const wchar_t* rootPath, SV_SCAN_CALLBACK callback, void* userData)
+{
+	try
+	{
+		if (session == nullptr || rootPath == nullptr || rootPath[0] == L'\0' || callback == nullptr)
+		{
+			return SV_E_INVALID_ARG;
+		}
+
+		std::unique_lock<std::mutex> scanLock(session->scanMutex, std::try_to_lock);
+		if (!scanLock.owns_lock())
+		{
+			return SV_E_FAIL;
+		}
+		return ScanDescendantFiles(rootPath, *session, callback, userData);
+	}
+	catch (...)
+	{
+		return SV_E_FAIL;
+	}
+}
+
 extern "C" SV_RESULT __stdcall sv_cancel_scan(SV_SESSION session)
 {
 	try

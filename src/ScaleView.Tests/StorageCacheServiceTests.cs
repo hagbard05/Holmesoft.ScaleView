@@ -74,6 +74,145 @@ public sealed class StorageCacheServiceTests
 	}
 
 	[Fact]
+	public async Task PathsMatchIgnoringUnicodeCaseAndUpsertsDoNotDuplicate()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var folder = Path.Combine(Path.GetTempPath(), $"ScaleView-Ä-{Guid.NewGuid():N}");
+		var file = Path.Combine(folder, "Movie.mp4");
+		try
+		{
+			await cache.UpsertNodesAsync([new FileSystemNode(file, "Movie.mp4", 10, 10, false, false, 0)]);
+			await cache.UpsertNodesAsync([new FileSystemNode(file.ToLowerInvariant(), "movie.mp4", 20, 20, false, false, 0)]);
+
+			var child = Assert.Single(await cache.TryGetCachedChildrenAsync(folder.ToUpperInvariant()));
+			Assert.Equal(20UL, child.Node.LogicalSize);
+			Assert.Equal("100% Video", await cache.GetMediaCompositionAsync(folder.ToLowerInvariant()));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task MigrationCollapsesCaseDuplicatePathsKeepingNewest()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var folder = Path.Combine(Path.GetTempPath(), $"ScaleView-migrate-Ä-{Guid.NewGuid():N}");
+		var path = Path.Combine(folder, "movie.mp4");
+		try
+		{
+			await using (var connection = new SqliteConnection($"Data Source={databasePath}"))
+			{
+				await connection.OpenAsync();
+				await using var command = connection.CreateCommand();
+				command.CommandText = """
+					CREATE TABLE CachedNodes (FullPath TEXT PRIMARY KEY, ParentPath TEXT NOT NULL, Name TEXT NOT NULL,
+						LogicalSize INTEGER NOT NULL, PhysicalSizeOnDisk INTEGER NOT NULL, IsDirectory INTEGER NOT NULL,
+						IsCloudPlaceholder INTEGER NOT NULL, ChildCount INTEGER NOT NULL, MediaCategory TEXT NOT NULL, LastUpdatedUtc TEXT NOT NULL);
+					INSERT INTO CachedNodes VALUES ($path1, $parent1, 'movie.mp4', 10, 10, 0, 0, 0, 'Video', '2020');
+					INSERT INTO CachedNodes VALUES ($path2, $parent2, 'movie.mp4', 20, 20, 0, 0, 0, 'Video', '2021');
+					PRAGMA user_version=1;
+					""";
+				command.Parameters.AddWithValue("$path1", path);
+				command.Parameters.AddWithValue("$parent1", folder);
+				command.Parameters.AddWithValue("$path2", path.ToLowerInvariant());
+				command.Parameters.AddWithValue("$parent2", folder.ToLowerInvariant());
+				await command.ExecuteNonQueryAsync();
+			}
+
+			var cache = new StorageCacheService(databasePath);
+			var result = Assert.Single(await cache.TryGetCachedChildrenAsync(folder.ToUpperInvariant()));
+			Assert.Equal(20UL, result.Node.LogicalSize);
+			await cache.UpsertNodesAsync([new FileSystemNode(path, "movie.mp4", 30, 30, false, false, 0)]);
+			Assert.Equal(30UL, Assert.Single(await cache.TryGetCachedChildrenAsync(folder)).Node.LogicalSize);
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task InitializeRetriesAfterFailure()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var blocker = Path.Combine(Path.GetDirectoryName(databasePath)!, "blocker");
+		await File.WriteAllTextAsync(blocker, "block");
+		var cache = new StorageCacheService(Path.Combine(blocker, "cache.db"));
+		try
+		{
+			await Assert.ThrowsAnyAsync<IOException>(() => cache.InitializeAsync());
+			File.Delete(blocker);
+			await Task.WhenAll(cache.InitializeAsync(), cache.InitializeAsync());
+			Assert.Equal("wal", await cache.GetJournalModeAsync());
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task ReplaceScanUpdatesMediaWithoutAddingDescendantsToChildren()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var root = Path.Combine(Path.GetTempPath(), $"ScaleView-snapshot-{Guid.NewGuid():N}");
+		var folder = Path.Combine(root, "Folder");
+		var sibling = Path.Combine(root + "-sibling", "keep.jpg");
+		var directory = new FileSystemNode(folder, "Folder", 100, 100, true, false, 2);
+		var movie = new FileSystemNode(Path.Combine(folder, "nested", "movie.mp4"), "movie.mp4", 80, 80, false, false, 0);
+		var photo = new FileSystemNode(Path.Combine(folder, "photo.jpg"), "photo.jpg", 20, 20, false, false, 0);
+		try
+		{
+			await cache.UpsertNodesAsync([new FileSystemNode(sibling, "keep.jpg", 1, 1, false, false, 0)]);
+			await cache.ReplaceScanAsync(root, [directory], AsAsyncEnumerable(movie, photo));
+			Assert.Equal("80% Video", (await cache.TryGetCachedChildrenAsync(root))[0].MediaComposition);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(folder));
+			await cache.ReplaceScanAsync(root.ToLowerInvariant(), [directory], AsAsyncEnumerable(photo));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(folder));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(root + "-sibling"));
+			await Assert.ThrowsAsync<ArgumentException>(() => cache.ReplaceScanAsync(root, [directory], AsAsyncEnumerable(movie, new FileSystemNode(sibling, "keep.jpg", 1, 1, false, false, 0))));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(folder));
+			await Assert.ThrowsAsync<IOException>(() => cache.ReplaceScanAsync(root, [directory], FailingFiles(movie)));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(folder));
+			await cache.ReplaceScanAsync(root, [directory], AsAsyncEnumerable());
+			Assert.Null(await cache.GetMediaCompositionAsync(folder));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
+	public async Task InvalidateDriveRemovesLowercasePaths()
+	{
+		var databasePath = CreateTemporaryDatabasePath();
+		var cache = new StorageCacheService(databasePath);
+		var folder = Path.Combine(Path.GetTempPath(), $"ScaleView-drive-{Guid.NewGuid():N}").ToLowerInvariant();
+		var otherDrive = char.ToUpperInvariant(folder[0]) == 'Z' ? 'Y' : 'Z';
+		var otherFolder = $"{otherDrive}:\\unrelated";
+		try
+		{
+			await cache.UpsertNodesAsync([
+				new FileSystemNode(Path.Combine(folder, "video.mp4"), "video.mp4", 10, 10, false, false, 0),
+				new FileSystemNode(Path.Combine(otherFolder, "keep.jpg"), "keep.jpg", 10, 10, false, false, 0)]);
+			await cache.InvalidateDriveAsync(char.ToUpperInvariant(folder[0]), CancellationToken.None);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(folder));
+			Assert.Null(await cache.GetMediaCompositionAsync(folder));
+			Assert.Single(await cache.TryGetCachedChildrenAsync(otherFolder));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(otherFolder));
+		}
+		finally
+		{
+			DeleteDatabase(databasePath);
+		}
+	}
+
+	[Fact]
 	public async Task ApplyUsnChangesInvalidatesOnlyAffectedFoldersAndAncestors()
 	{
 		var databasePath = CreateTemporaryDatabasePath();
@@ -255,6 +394,22 @@ public sealed class StorageCacheServiceTests
 		Assert.Throws<InvalidOperationException>(() => license.DebugForcePro = true);
 		Assert.False(license.IsProUnlocked);
 #endif
+	}
+
+	private static async IAsyncEnumerable<FileSystemNode> AsAsyncEnumerable(params FileSystemNode[] nodes)
+	{
+		await Task.CompletedTask;
+		foreach (var node in nodes)
+		{
+			yield return node;
+		}
+	}
+
+	private static async IAsyncEnumerable<FileSystemNode> FailingFiles(FileSystemNode node)
+	{
+		await Task.CompletedTask;
+		yield return node;
+		throw new IOException("Simulated scan failure");
 	}
 
 	private static string CreateTemporaryDatabasePath()

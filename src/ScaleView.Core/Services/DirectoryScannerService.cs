@@ -11,10 +11,17 @@ public sealed class DirectoryScannerService
 {
 	private const int ChannelCapacity = 128;
 
-	public async IAsyncEnumerable<FileSystemNode> ScanDirectoryAsync(
+	public IAsyncEnumerable<FileSystemNode> ScanDirectoryAsync(
 		string path,
 		bool recursive = true,
-		[EnumeratorCancellation] CancellationToken ct = default)
+		CancellationToken ct = default)
+		=> ScanAsync(path, recursive, descendantFiles: false, ct);
+
+	public IAsyncEnumerable<FileSystemNode> ScanDescendantFilesAsync(string path, CancellationToken ct = default) =>
+		ScanAsync(path, recursive: true, descendantFiles: true, ct);
+
+	private async IAsyncEnumerable<FileSystemNode> ScanAsync(
+		string path, bool recursive, bool descendantFiles, [EnumeratorCancellation] CancellationToken ct)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(path);
 		ct.ThrowIfCancellationRequested();
@@ -33,7 +40,7 @@ public sealed class DirectoryScannerService
 			callbackState);
 
 		var scanTask = Task.Run(
-			() => RunNativeScan(session, fullPath, recursive, callbackState),
+			() => RunNativeScan(session, fullPath, recursive, descendantFiles, callbackState),
 			CancellationToken.None);
 
 		try
@@ -61,6 +68,7 @@ public sealed class DirectoryScannerService
 		NativeSessionHandle session,
 		string fullPath,
 		bool recursive,
+		bool descendantFiles,
 		CallbackState callbackState)
 	{
 		NativeResult result;
@@ -69,12 +77,9 @@ public sealed class DirectoryScannerService
 		{
 			unsafe
 			{
-				result = NativeBridge.sv_scan_directory(
-					session,
-					fullPath,
-					recursive,
-					&OnNativeScanEntry,
-					GCHandle.ToIntPtr(callbackHandle));
+				result = descendantFiles
+					? NativeBridge.sv_scan_descendant_files(session, fullPath, &OnNativeScanEntry, GCHandle.ToIntPtr(callbackHandle))
+					: NativeBridge.sv_scan_directory(session, fullPath, recursive, &OnNativeScanEntry, GCHandle.ToIntPtr(callbackHandle));
 			}
 		}
 		catch (Exception exception)

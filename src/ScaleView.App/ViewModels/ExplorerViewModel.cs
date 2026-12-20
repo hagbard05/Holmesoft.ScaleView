@@ -412,14 +412,32 @@ public sealed partial class ExplorerViewModel : ObservableObject
 			{
 				try
 				{
-					await _storageCache.UpsertNodesAsync(scannedNodes.Values, cancellationToken);
-					foreach (var item in Items.Where(item => item.IsDirectory))
+					var scanNodes = scannedNodes.Values.ToArray();
+					var compositions = await Task.Run(async () =>
 					{
-						item.UpdateMediaComposition(await _storageCache.GetMediaCompositionAsync(item.FullPath, cancellationToken));
-					}
-					if (scanCheckpoint is { } checkpoint)
+						await _storageCache.ReplaceScanAsync(fullPath, scanNodes,
+							_scanner.ScanDescendantFilesAsync(fullPath, cancellationToken), cancellationToken);
+						var results = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+						foreach (var node in scanNodes.Where(node => node.IsDirectory))
+						{
+							results[node.FullPath] = await _storageCache.GetMediaCompositionAsync(node.FullPath, cancellationToken);
+						}
+						if (scanCheckpoint is { } checkpoint)
+						{
+							await _storageCache.SaveVolumeCheckpointAsync(checkpoint, cancellationToken);
+						}
+						return results;
+					}, cancellationToken);
+					cancellationToken.ThrowIfCancellationRequested();
+					if (IsProUnlocked)
 					{
-						await _storageCache.SaveVolumeCheckpointAsync(checkpoint, cancellationToken);
+						foreach (var item in Items.Where(item => item.IsDirectory))
+						{
+							if (compositions.TryGetValue(item.FullPath, out var composition))
+							{
+								item.UpdateMediaComposition(composition);
+							}
+						}
 					}
 				}
 				catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

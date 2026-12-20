@@ -97,6 +97,14 @@ internal static partial class NativeBridge
 		delegate* unmanaged[Stdcall]<NativeScanEntry*, IntPtr, void> callback,
 		IntPtr userData);
 
+	[LibraryImport(LibraryName, EntryPoint = "sv_scan_descendant_files", StringMarshalling = StringMarshalling.Utf16)]
+	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+	internal static unsafe partial NativeResult sv_scan_descendant_files(
+		NativeSessionHandle session,
+		string rootPath,
+		delegate* unmanaged[Stdcall]<NativeScanEntry*, IntPtr, void> callback,
+		IntPtr userData);
+
 	[LibraryImport(LibraryName, EntryPoint = "sv_cancel_scan")]
 	[UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
 	internal static partial NativeResult sv_cancel_scan(NativeSessionHandle session);

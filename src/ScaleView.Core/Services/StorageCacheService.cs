@@ -10,7 +10,7 @@ namespace ScaleView.Core.Services;
 
 public sealed class StorageCacheService
 {
-	private const int CurrentSchemaVersion = 1;
+	private const int CurrentSchemaVersion = 2;
 	private const uint UsnReasonFileDelete = 0x00000200;
 	private const uint UsnReasonRenameOldName = 0x00001000;
 	private const uint UsnRemovalReasons = UsnReasonFileDelete | UsnReasonRenameOldName;
@@ -41,16 +41,21 @@ public sealed class StorageCacheService
 	public async Task InitializeAsync(CancellationToken cancellationToken = default)
 	{
 		await _initializationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+		Task initializationTask;
 		try
 		{
-			_initializationTask ??= InitializeDatabaseAsync(CancellationToken.None);
+			if (_initializationTask is null || _initializationTask.IsFaulted || _initializationTask.IsCanceled)
+			{
+				_initializationTask = InitializeDatabaseAsync(CancellationToken.None);
+			}
+			initializationTask = _initializationTask;
 		}
 		finally
 		{
 			_initializationGate.Release();
 		}
 
-		await _initializationTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+		await initializationTask.WaitAsync(cancellationToken).ConfigureAwait(false);
 	}
 
 	public async Task<IReadOnlyList<CachedFileSystemNode>> TryGetCachedChildrenAsync(
@@ -67,7 +72,7 @@ public sealed class StorageCacheService
 			command.CommandText = """
 				SELECT FullPath, Name, LogicalSize, PhysicalSizeOnDisk, IsDirectory, IsCloudPlaceholder, ChildCount, MediaCategory
 				FROM CachedNodes
-				WHERE ParentPath = $parentPath
+				WHERE ParentPath = $parentPath COLLATE WINPATH
 				ORDER BY Name COLLATE NOCASE;
 				""";
 			command.Parameters.AddWithValue("$parentPath", NormalizePath(parentPath));
@@ -109,11 +114,24 @@ public sealed class StorageCacheService
 		}
 	}
 
-	public async Task UpsertNodesAsync(IEnumerable<FileSystemNode> nodes, CancellationToken cancellationToken = default)
+	public Task UpsertNodesAsync(IEnumerable<FileSystemNode> nodes, CancellationToken cancellationToken = default) =>
+		UpsertNodesAsync(nodes, null, null, cancellationToken);
+
+	public Task ReplaceScanAsync(string directoryPath, IEnumerable<FileSystemNode> nodes,
+		IAsyncEnumerable<FileSystemNode> descendantFiles, CancellationToken cancellationToken = default)
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace(directoryPath);
+		ArgumentNullException.ThrowIfNull(descendantFiles);
+		return UpsertNodesAsync(nodes, NormalizePath(directoryPath), descendantFiles, cancellationToken);
+	}
+
+	private async Task UpsertNodesAsync(IEnumerable<FileSystemNode> nodes, string? directoryPath,
+		IAsyncEnumerable<FileSystemNode>? descendantFiles, CancellationToken cancellationToken)
 	{
 		ArgumentNullException.ThrowIfNull(nodes);
 		var nodeSnapshot = nodes.ToArray();
-		if (nodeSnapshot.Length == 0)
+		var mediaSnapshot = descendantFiles ?? EnumerateFilesAsync(nodeSnapshot, cancellationToken);
+		if (directoryPath is null && nodeSnapshot.Length == 0)
 		{
 			return;
 		}
@@ -124,6 +142,16 @@ public sealed class StorageCacheService
 		{
 			await using var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 			await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+			if (directoryPath is not null)
+			{
+				var prefix = EnsureTrailingSeparator(directoryPath);
+				await using var delete = connection.CreateCommand();
+				delete.Transaction = (SqliteTransaction)transaction;
+				delete.CommandText = "DELETE FROM MediaFiles WHERE FullPath >= $prefix COLLATE WINPATH AND FullPath < $upperBound COLLATE WINPATH;";
+				delete.Parameters.AddWithValue("$prefix", prefix);
+				delete.Parameters.AddWithValue("$upperBound", prefix[..^1] + (char)(prefix[^1] + 1));
+				await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+			}
 			foreach (var node in nodeSnapshot)
 			{
 				cancellationToken.ThrowIfCancellationRequested();
@@ -138,7 +166,8 @@ public sealed class StorageCacheService
 					VALUES (
 						$fullPath, $parentPath, $name, $logicalSize, $physicalSizeOnDisk, $isDirectory,
 						$isCloudPlaceholder, $childCount, $mediaCategory, $lastUpdatedUtc)
-					ON CONFLICT(FullPath) DO UPDATE SET
+					ON CONFLICT(FullPath COLLATE WINPATH) DO UPDATE SET
+						FullPath = excluded.FullPath,
 						ParentPath = excluded.ParentPath,
 						Name = excluded.Name,
 						LogicalSize = excluded.LogicalSize,
@@ -162,11 +191,52 @@ public sealed class StorageCacheService
 				await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 			}
 
+			await using var mediaCommand = connection.CreateCommand();
+			mediaCommand.Transaction = (SqliteTransaction)transaction;
+			mediaCommand.CommandText = """
+				INSERT INTO MediaFiles(FullPath, MediaCategory, LogicalSize) VALUES($path, $category, $size)
+				ON CONFLICT(FullPath) DO UPDATE SET MediaCategory = excluded.MediaCategory, LogicalSize = excluded.LogicalSize;
+				""";
+			var pathParameter = mediaCommand.Parameters.Add("$path", SqliteType.Text);
+			var categoryParameter = mediaCommand.Parameters.Add("$category", SqliteType.Text);
+			var sizeParameter = mediaCommand.Parameters.Add("$size", SqliteType.Integer);
+			await foreach (var file in mediaSnapshot.WithCancellation(cancellationToken).ConfigureAwait(false))
+			{
+				cancellationToken.ThrowIfCancellationRequested();
+				if (file.IsDirectory || !file.IsScanComplete)
+				{
+					throw new ArgumentException("Media snapshots require complete file entries.", nameof(descendantFiles));
+				}
+				var filePath = NormalizePath(file.FullPath);
+				if (directoryPath is not null && !filePath.StartsWith(EnsureTrailingSeparator(directoryPath), StringComparison.OrdinalIgnoreCase))
+				{
+					throw new ArgumentException("Media snapshot entries must be descendants of the scanned directory.", nameof(descendantFiles));
+				}
+				pathParameter.Value = filePath;
+				categoryParameter.Value = ClassifyMediaCategory(file.Name);
+				sizeParameter.Value = ToDatabaseInteger(file.LogicalSize);
+				await mediaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+			}
+			cancellationToken.ThrowIfCancellationRequested();
 			await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 		}
 		finally
 		{
 			_databaseGate.Release();
+		}
+	}
+
+	private static async IAsyncEnumerable<FileSystemNode> EnumerateFilesAsync(
+		IEnumerable<FileSystemNode> nodes, [EnumeratorCancellation] CancellationToken cancellationToken)
+	{
+		await Task.CompletedTask.ConfigureAwait(false);
+		foreach (var node in nodes)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!node.IsDirectory)
+			{
+				yield return node;
+			}
 		}
 	}
 
@@ -480,9 +550,28 @@ public sealed class StorageCacheService
 			}
 			if (schemaVersion < CurrentSchemaVersion)
 			{
+				await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 				await using var migration = connection.CreateCommand();
-				migration.CommandText = $"PRAGMA user_version={CurrentSchemaVersion};";
+				migration.Transaction = (SqliteTransaction)transaction;
+				migration.CommandText = $"""
+					DELETE FROM CachedNodes WHERE rowid IN (
+						SELECT rowid FROM (
+							SELECT rowid, ROW_NUMBER() OVER (
+								PARTITION BY FullPath COLLATE WINPATH ORDER BY LastUpdatedUtc DESC, rowid DESC) AS position
+							FROM CachedNodes
+						) WHERE position > 1
+					);
+					CREATE UNIQUE INDEX IF NOT EXISTS IX_CachedNodes_FullPath_WinPath ON CachedNodes(FullPath COLLATE WINPATH);
+					CREATE INDEX IF NOT EXISTS IX_CachedNodes_ParentPath_WinPath ON CachedNodes(ParentPath COLLATE WINPATH);
+					CREATE TABLE IF NOT EXISTS MediaFiles (
+						FullPath TEXT PRIMARY KEY COLLATE WINPATH,
+						MediaCategory TEXT NOT NULL,
+						LogicalSize INTEGER NOT NULL
+					);
+					PRAGMA user_version={CurrentSchemaVersion};
+					""";
 				await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+				await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 			}
 		}
 		finally
@@ -502,6 +591,7 @@ public sealed class StorageCacheService
 		try
 		{
 			await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+			connection.CreateCollation("WINPATH", (left, right) => StringComparer.OrdinalIgnoreCase.Compare(left, right));
 			await using var command = connection.CreateCommand();
 			command.CommandText = "PRAGMA synchronous=NORMAL;";
 			await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -521,8 +611,8 @@ public sealed class StorageCacheService
 		await using var command = connection.CreateCommand();
 		command.CommandText = """
 			SELECT MediaCategory, SUM(LogicalSize), COUNT(*)
-			FROM CachedNodes
-			WHERE IsDirectory = 0 AND FullPath >= $prefix AND FullPath < $upperBound
+			FROM MediaFiles
+			WHERE FullPath >= $prefix COLLATE WINPATH AND FullPath < $upperBound COLLATE WINPATH
 			GROUP BY MediaCategory;
 			""";
 		command.Parameters.AddWithValue("$prefix", prefix);
@@ -609,7 +699,7 @@ public sealed class StorageCacheService
 			command.CommandText = """
 				SELECT DISTINCT ParentPath
 				FROM CachedNodes
-				WHERE substr(ParentPath, 1, length($prefix)) = $prefix COLLATE NOCASE;
+				WHERE substr(ParentPath, 1, length($prefix)) = $prefix COLLATE WINPATH;
 				""";
 			command.Parameters.AddWithValue("$prefix", prefix);
 			var parentPaths = new List<string>();
@@ -694,7 +784,7 @@ public sealed class StorageCacheService
 			{
 				await using var deleteCommand = connection.CreateCommand();
 				deleteCommand.Transaction = (SqliteTransaction)transaction;
-				deleteCommand.CommandText = "DELETE FROM CachedNodes WHERE ParentPath = $parentPath;";
+				deleteCommand.CommandText = "DELETE FROM CachedNodes WHERE ParentPath = $parentPath COLLATE WINPATH;";
 				var parentParameter = deleteCommand.Parameters.Add("$parentPath", SqliteType.Text);
 				foreach (var staleParent in staleParentPaths)
 				{
@@ -702,6 +792,15 @@ public sealed class StorageCacheService
 					parentParameter.Value = staleParent;
 					await deleteCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 				}
+			}
+
+			if (changedDirectories.Count > 0 || removedPaths.Count > 0)
+			{
+				await using var clearMedia = connection.CreateCommand();
+				clearMedia.Transaction = (SqliteTransaction)transaction;
+				clearMedia.CommandText = "DELETE FROM MediaFiles WHERE substr(FullPath, 1, length($prefix)) = $prefix COLLATE WINPATH;";
+				clearMedia.Parameters.AddWithValue("$prefix", $"{char.ToUpperInvariant(driveLetter)}:{Path.DirectorySeparatorChar}");
+				await clearMedia.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 			}
 
 			await using var checkpointCommand = connection.CreateCommand();
@@ -770,7 +869,7 @@ public sealed class StorageCacheService
 	private static bool IsSameOrDescendant(string path, string ancestor) =>
 		IsSameOrAncestor(ancestor, path);
 
-	private async Task InvalidateDriveAsync(char driveLetter, CancellationToken cancellationToken)
+	internal async Task InvalidateDriveAsync(char driveLetter, CancellationToken cancellationToken)
 	{
 		await _databaseGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 		try
@@ -780,9 +879,14 @@ public sealed class StorageCacheService
 			var prefix = $"{char.ToUpperInvariant(driveLetter)}:{Path.DirectorySeparatorChar}";
 			await using var deleteNodes = connection.CreateCommand();
 			deleteNodes.Transaction = (SqliteTransaction)transaction;
-			deleteNodes.CommandText = "DELETE FROM CachedNodes WHERE substr(FullPath, 1, length($prefix)) = $prefix COLLATE NOCASE;";
+			deleteNodes.CommandText = "DELETE FROM CachedNodes WHERE substr(FullPath, 1, length($prefix)) = $prefix COLLATE WINPATH;";
 			deleteNodes.Parameters.AddWithValue("$prefix", prefix);
 			await deleteNodes.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+			await using var deleteMedia = connection.CreateCommand();
+			deleteMedia.Transaction = (SqliteTransaction)transaction;
+			deleteMedia.CommandText = "DELETE FROM MediaFiles WHERE substr(FullPath, 1, length($prefix)) = $prefix COLLATE WINPATH;";
+			deleteMedia.Parameters.AddWithValue("$prefix", prefix);
+			await deleteMedia.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 			await using var deleteCheckpoint = connection.CreateCommand();
 			deleteCheckpoint.Transaction = (SqliteTransaction)transaction;
 			deleteCheckpoint.CommandText = "DELETE FROM VolumeCheckpoints WHERE DriveLetter = $driveLetter;";

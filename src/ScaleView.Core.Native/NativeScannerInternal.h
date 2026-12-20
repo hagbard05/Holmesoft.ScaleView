@@ -26,3 +26,9 @@ SV_RESULT ScanWithWin32Fallback(
 	SV_SESSION_T& session,
 	SV_SCAN_CALLBACK callback,
 	void* userData);
+
+SV_RESULT ScanDescendantFiles(
+	const std::wstring& rootPath,
+	SV_SESSION_T& session,
+	SV_SCAN_CALLBACK callback,
+	void* userData);

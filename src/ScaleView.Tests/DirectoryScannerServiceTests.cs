@@ -50,6 +50,62 @@ public sealed class DirectoryScannerServiceTests
 	}
 
 	[Fact]
+	public async Task DescendantFileScanFindsNestedFilesWithoutEmittingDirectories()
+	{
+		using var temporaryDirectory = new TemporaryDirectory("ScaleViewMedia_");
+		var nested = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "folder", "nested"));
+		WriteSizedFile(Path.Combine(temporaryDirectory.Path, "root.jpg"), 10);
+		WriteSizedFile(Path.Combine(nested.FullName, "movie.mp4"), 80);
+
+		var files = new List<ScaleView.Core.Models.FileSystemNode>();
+		await foreach (var file in new DirectoryScannerService().ScanDescendantFilesAsync(temporaryDirectory.Path))
+		{
+			files.Add(file);
+		}
+
+		Assert.Equal(2, files.Count);
+		Assert.Contains(files, file => file.Name == "root.jpg" && file.LogicalSize == 10);
+		Assert.Contains(files, file => file.Name == "movie.mp4" && file.LogicalSize == 80);
+		Assert.All(files, file =>
+		{
+			Assert.False(file.IsDirectory);
+			Assert.False(file.IsPhysicalSizeKnown);
+		});
+	}
+
+	[Fact]
+	public async Task FirstScanCachesMediaForUnvisitedSubfoldersAndRemovesDeletedFiles()
+	{
+		using var temporaryDirectory = new TemporaryDirectory("ScaleViewMediaCache_");
+		using var databaseDirectory = new TemporaryDirectory("ScaleViewMediaDb_");
+		var folder = Directory.CreateDirectory(Path.Combine(temporaryDirectory.Path, "folder"));
+		var nested = Directory.CreateDirectory(Path.Combine(folder.FullName, "nested"));
+		var movie = Path.Combine(nested.FullName, "movie.mp4");
+		WriteSizedFile(movie, 80);
+		WriteSizedFile(Path.Combine(folder.FullName, "photo.jpg"), 20);
+		var scanner = new DirectoryScannerService();
+		var cache = new StorageCacheService(Path.Combine(databaseDirectory.Path, "cache.db"));
+		var nodes = new List<ScaleView.Core.Models.FileSystemNode>();
+		await foreach (var node in scanner.ScanDirectoryAsync(temporaryDirectory.Path))
+		{
+			nodes.Add(node);
+		}
+		try
+		{
+			await cache.ReplaceScanAsync(temporaryDirectory.Path, nodes, scanner.ScanDescendantFilesAsync(temporaryDirectory.Path));
+			Assert.Equal("80% Video", Assert.Single(await cache.TryGetCachedChildrenAsync(temporaryDirectory.Path)).MediaComposition);
+			Assert.Empty(await cache.TryGetCachedChildrenAsync(folder.FullName));
+			File.Delete(movie);
+			await cache.ReplaceScanAsync(temporaryDirectory.Path, nodes, scanner.ScanDescendantFilesAsync(temporaryDirectory.Path));
+			Assert.Equal("100% Image", await cache.GetMediaCompositionAsync(folder.FullName));
+		}
+		finally
+		{
+			Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+		}
+	}
+
+	[Fact]
 	public async Task NonRecursiveScanMarksDirectoryPhysicalSizeAsUnknown()
 	{
 		using var temporaryDirectory = new TemporaryDirectory("ScaleViewNonRecursive_");

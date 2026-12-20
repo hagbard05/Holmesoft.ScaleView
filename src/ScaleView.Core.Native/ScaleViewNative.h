@@ -72,6 +72,8 @@ SCALEVIEW_API SV_RESULT __stdcall sv_create_session(SV_SESSION* outSession);
 SCALEVIEW_API SV_RESULT __stdcall sv_destroy_session(SV_SESSION session);
 SCALEVIEW_API SV_RESULT __stdcall sv_get_engine_version(uint32_t* outMajor, uint32_t* outMinor, uint32_t* outPatch);
 SCALEVIEW_API SV_RESULT __stdcall sv_scan_directory(SV_SESSION session, const wchar_t* rootPath, bool recursive, SV_SCAN_CALLBACK callback, void* userData);
+// Streams descendant files with logical sizes only; directory links and cloud directories are not traversed.
+SCALEVIEW_API SV_RESULT __stdcall sv_scan_descendant_files(SV_SESSION session, const wchar_t* rootPath, SV_SCAN_CALLBACK callback, void* userData);
 SCALEVIEW_API SV_RESULT __stdcall sv_cancel_scan(SV_SESSION session);
 SCALEVIEW_API SV_RESULT __stdcall sv_extract_thumbnail(const wchar_t* itemPath, int32_t sizePx, void** outHBitmap);
 SCALEVIEW_API void __stdcall sv_free_bitmap(void* hBitmap);
